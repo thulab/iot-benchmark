@@ -79,8 +79,12 @@ public class SingletonWorkDataWorkLoad extends GenerateDataWorkLoad {
     } else {
       batch = new MultiDeviceBatch(config.getDEVICE_NUM_PER_WRITE());
     }
+    // Reserve distinct devices together when the SDK requires one Tablet per device key.
+    boolean reserveDevices = config.isTreeMultiDeviceTestInsert();
+    long firstDeviceLoop =
+        reserveDevices ? insertLoop.getAndAdd(config.getDEVICE_NUM_PER_WRITE()) : 0;
     for (int i = 0; i < config.getDEVICE_NUM_PER_WRITE(); i++) {
-      long curLoop = insertLoop.getAndIncrement();
+      long curLoop = reserveDevices ? firstDeviceLoop + i : insertLoop.getAndIncrement();
       // create schema of batch
       List<Sensor> sensors = new ArrayList<>();
       if (config.isIS_SENSOR_TS_ALIGNMENT()) {

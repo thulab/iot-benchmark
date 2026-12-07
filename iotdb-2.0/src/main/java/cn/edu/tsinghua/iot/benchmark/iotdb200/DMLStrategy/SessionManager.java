@@ -23,6 +23,7 @@ import org.apache.iotdb.isession.SessionDataSet;
 import org.apache.iotdb.isession.template.Template;
 import org.apache.iotdb.rpc.IoTDBConnectionException;
 import org.apache.iotdb.rpc.StatementExecutionException;
+import org.apache.iotdb.service.rpc.thrift.TestInsertStage;
 
 import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.conf.ConfigDescriptor;
@@ -41,9 +42,12 @@ import java.util.Map;
 public abstract class SessionManager {
   protected static final Config config = ConfigDescriptor.getInstance().getConfig();
   protected final DBConfig dbConfig;
+  protected final TestInsertStage testInsertStage;
 
   public SessionManager(DBConfig dbConfig) {
     this.dbConfig = dbConfig;
+    String stage = config.getIOTDB_TEST_INSERT_STAGE();
+    this.testInsertStage = stage.isEmpty() ? null : TestInsertStage.valueOf(stage);
   }
 
   public abstract void executeNonQueryStatement(String sql)

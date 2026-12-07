@@ -67,6 +67,8 @@ public class Config {
   /** iotdb supports table model and tree model */
   private SQLDialect IoTDB_DIALECT_MODE = SQLDialect.TREE;
 
+  private String IOTDB_TEST_INSERT_STAGE = "";
+
   /**
    * The running mode of benchmark 1. testWithDefaultPath: Conventional test mode, supporting mixed
    * loads of multiple read and write operations 2. writeWithRealDataSet: Write the real data set
@@ -786,6 +788,21 @@ public class Config {
 
   public void setLOOP(long LOOP) {
     this.LOOP = LOOP;
+  }
+
+  public String getIOTDB_TEST_INSERT_STAGE() {
+    return IOTDB_TEST_INSERT_STAGE;
+  }
+
+  public void setIOTDB_TEST_INSERT_STAGE(String stage) {
+    IOTDB_TEST_INSERT_STAGE = stage.trim();
+  }
+
+  public boolean isTreeMultiDeviceTestInsert() {
+    return !IOTDB_TEST_INSERT_STAGE.isEmpty()
+        && IoTDB_DIALECT_MODE == SQLDialect.TREE
+        && dbConfig.getDB_SWITCH() == DBSwitch.DB_IOT_200_SESSION_BY_TABLET
+        && DEVICE_NUM_PER_WRITE > 1;
   }
 
   public SQLDialect getIoTDB_DIALECT_MODE() {
@@ -2120,6 +2137,9 @@ public class Config {
 
     configProperties.addProperty("Test Mode", "BENCHMARK_WORK_MODE", this.BENCHMARK_WORK_MODE);
     configProperties.addProperty("Test Mode", "IoTDB_DIALECT_MODE", this.getIoTDB_DIALECT_MODE());
+    if (!IOTDB_TEST_INSERT_STAGE.isEmpty()) {
+      configProperties.addProperty("Test Mode", "IOTDB_TEST_INSERT_STAGE", IOTDB_TEST_INSERT_STAGE);
+    }
 
     configProperties.addProperty(
         "Database Connection Information", "DOUBLE_WRITE", this.IS_DOUBLE_WRITE);

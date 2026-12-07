@@ -86,7 +86,9 @@ public class TreeSessionManager extends SessionManager {
       List<TSDataType> types,
       List<Object> values)
       throws IoTDBConnectionException, StatementExecutionException {
-    if (config.isVECTOR()) {
+    if (testInsertStage != null) {
+      session.testInsertRecord(deviceId, time, measurements, types, values, testInsertStage);
+    } else if (config.isVECTOR()) {
       session.insertAlignedRecord(deviceId, time, measurements, types, values);
     } else {
       session.insertRecord(deviceId, time, measurements, types, values);
@@ -101,7 +103,10 @@ public class TreeSessionManager extends SessionManager {
       List<List<TSDataType>> typesList,
       List<List<Object>> valuesList)
       throws IoTDBConnectionException, StatementExecutionException {
-    if (config.isVECTOR()) {
+    if (testInsertStage != null) {
+      session.testInsertRecords(
+          deviceIds, times, measurementsList, typesList, valuesList, testInsertStage);
+    } else if (config.isVECTOR()) {
       session.insertAlignedRecords(deviceIds, times, measurementsList, typesList, valuesList);
     } else {
       session.insertRecords(deviceIds, times, measurementsList, typesList, valuesList);
@@ -111,11 +116,18 @@ public class TreeSessionManager extends SessionManager {
   @Override
   public void insertTablet(Tablet tablet, DeviceSchema deviceSchema)
       throws IoTDBConnectionException, StatementExecutionException {
-    if (config.isVECTOR()) {
+    if (testInsertStage != null) {
+      session.testInsertTablet(tablet, testInsertStage);
+    } else if (config.isVECTOR()) {
       session.insertAlignedTablet(tablet);
     } else {
       session.insertTablet(tablet);
     }
+  }
+
+  void testInsertTablets(Map<String, Tablet> tablets)
+      throws IoTDBConnectionException, StatementExecutionException {
+    session.testInsertTablets(tablets, testInsertStage);
   }
 
   @Override
