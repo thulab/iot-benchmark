@@ -122,10 +122,6 @@
       <version>${project.version}</version>
     </dependency>
   </dependencies>
-  <properties>
-    <!-- 各模块 artifactId，用于去重后的产物校验（lib/<artifactId>/<artifactId>-<version>.jar 必须存在） -->
-    <all-in-one.module-artifacts>core,iotdb-2.0,iotdb-1.3,influxdb,influxdb-2.0,cnosdb,kairosdb,opentsdb,tdengine,tdengine-3.0,questdb,dolphindb-3.0,dolphindb-2.0,timescaledb,timescaledb-cluster,victoriametrics,mssqlserver,sqlite</all-in-one.module-artifacts>
-  </properties>
   <build>
     <finalName>iot-benchmark-all-in-one</finalName>
     <plugins>
@@ -207,14 +203,17 @@
                               includes="*.sh"
                               filemode="755"/>
                 </zip>
-                <!-- 校验去重后每个模块目录仍持有自己的产物 jar，缺目录/缺 jar 直接让构建失败 -->
+                <!-- 校验：去重后每个 lib/<模块> 仍持有自己的产物 jar、lib/core 未混入模块 jar、最终 zip 内容齐全。
+                     模块清单来自 lib/ 实际目录而非硬编码属性，避免模块增删后校验静默漏项。
+                     必须 fork="true"：DedupTool 的 verify 失败会 System.exit(1)，与 antrun 同 JVM 会直接杀死 Maven
+                     进程；fork 后由 failonerror 报构建失败。该 java 任务必须位于上面 <zip> 之后。 -->
                 <java classname="cn.edu.tsinghua.iot.benchmark.allinone.DedupTool"
                       fork="true" failonerror="true"
                       classpath="${project.build.outputDirectory}">
                   <arg value="--verify"/>
                   <arg value="${project.build.directory}/iot-benchmark-all-in-one/iot-benchmark-all-in-one/lib"/>
-                  <arg value="${all-in-one.module-artifacts}"/>
                   <arg value="${project.version}"/>
+                  <arg value="${project.build.directory}/iot-benchmark-all-in-one.zip"/>
                 </java>
               </target>
             </configuration>

@@ -23,3 +23,19 @@ jobs:
         run: |
           cd ${{ github.workspace }}/iot-benchmark
           mvn -B test -pl core
+  all-in-one-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          path: iot-benchmark
+      - name: Set java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: 17
+      - name: run all-in-one unit tests
+        run: |
+          cd ${{ github.workspace }}/iot-benchmark
+          mvn -B -pl all-in-one -am -Dtest=DedupToolTest -Dsurefire.failIfNoSpecifiedTests=false test
