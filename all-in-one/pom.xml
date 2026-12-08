@@ -203,6 +203,18 @@
                               includes="*.sh"
                               filemode="755"/>
                 </zip>
+                <!-- 校验：去重后每个 lib/<模块> 仍持有自己的产物 jar、lib/core 未混入模块 jar、最终 zip 内容齐全。
+                     模块清单来自 lib/ 实际目录而非硬编码属性，避免模块增删后校验静默漏项。
+                     必须 fork="true"：DedupTool 的 verify 失败会 System.exit(1)，与 antrun 同 JVM 会直接杀死 Maven
+                     进程；fork 后由 failonerror 报构建失败。该 java 任务必须位于上面 <zip> 之后。 -->
+                <java classname="cn.edu.tsinghua.iot.benchmark.allinone.DedupTool"
+                      fork="true" failonerror="true"
+                      classpath="${project.build.outputDirectory}">
+                  <arg value="--verify"/>
+                  <arg value="${project.build.directory}/iot-benchmark-all-in-one/iot-benchmark-all-in-one/lib"/>
+                  <arg value="${project.version}"/>
+                  <arg value="${project.build.directory}/iot-benchmark-all-in-one.zip"/>
+                </java>
               </target>
             </configuration>
           </execution>
