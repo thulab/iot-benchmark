@@ -122,6 +122,10 @@
       <version>${project.version}</version>
     </dependency>
   </dependencies>
+  <properties>
+    <!-- 各模块 artifactId，用于去重后的产物校验（lib/<artifactId>/<artifactId>-<version>.jar 必须存在） -->
+    <all-in-one.module-artifacts>core,iotdb-2.0,iotdb-1.3,influxdb,influxdb-2.0,cnosdb,kairosdb,opentsdb,tdengine,tdengine-3.0,questdb,dolphindb-3.0,dolphindb-2.0,timescaledb,timescaledb-cluster,victoriametrics,mssqlserver,sqlite</all-in-one.module-artifacts>
+  </properties>
   <build>
     <finalName>iot-benchmark-all-in-one</finalName>
     <plugins>
@@ -203,6 +207,15 @@
                               includes="*.sh"
                               filemode="755"/>
                 </zip>
+                <!-- 校验去重后每个模块目录仍持有自己的产物 jar，缺目录/缺 jar 直接让构建失败 -->
+                <java classname="cn.edu.tsinghua.iot.benchmark.allinone.DedupTool"
+                      fork="true" failonerror="true"
+                      classpath="${project.build.outputDirectory}">
+                  <arg value="--verify"/>
+                  <arg value="${project.build.directory}/iot-benchmark-all-in-one/iot-benchmark-all-in-one/lib"/>
+                  <arg value="${all-in-one.module-artifacts}"/>
+                  <arg value="${project.version}"/>
+                </java>
               </target>
             </configuration>
           </execution>
