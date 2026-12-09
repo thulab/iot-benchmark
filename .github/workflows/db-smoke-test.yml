@@ -97,7 +97,7 @@ jobs:
 
           - name: cnosdb
             module: cnosdb
-            image: cnosdb/cnosdb:latest
+            image: cnosdb/cnosdb:community-2.5.0
             docker_args: -p 38902:8902
             wait_port: 38902
             conf: |
@@ -109,7 +109,7 @@ jobs:
 
           - name: tdengine-3.0
             module: tdengine-3.0
-            image: tdengine/tdengine:3.3
+            image: tdengine/tdengine:3.3.6.13
             # mnode 把 endpoint 报给客户端，bridge 端口映射下客户端回连失败，必须 host 网络。
             docker_args: >-
               --network host
@@ -126,7 +126,7 @@ jobs:
 
           - name: questdb
             module: questdb
-            image: questdb:6.5.4
+            image: questdb/questdb:6.5.4
             docker_args: -p 38812:8812
             wait_port: 38812
             conf: |
@@ -146,12 +146,13 @@ jobs:
             setup_cmd: |
               for i in $(seq 1 40); do
                 if docker exec "$CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
-                  exit 0
+                  break
                 fi
+                if [ "$i" -eq 40 ]; then echo "TimescaleDB 未就绪" >&2; exit 1; fi
                 sleep 3
               done
-              echo "TimescaleDB 未就绪" >&2
-              exit 1
+              docker exec "$CONTAINER" psql -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='test'" \
+                | grep -q 1 || docker exec "$CONTAINER" psql -U postgres -c "CREATE DATABASE test"
             conf: |
               DB_SWITCH=TimescaleDB
               HOST=127.0.0.1
@@ -210,6 +211,7 @@ jobs:
               -m 8g
               --hostname iot-benchmark-dolphindb
             wait_port: 38849
+            settle_seconds: 45
             conf: |
               DB_SWITCH=DolphinDB-3-MTW
               HOST=127.0.0.1
@@ -248,5 +250,6 @@ jobs:
           WAIT_PORT: ${{ matrix.wait_port }}
           READY_LOG: ${{ matrix.ready_log }}
           SETUP_CMD: ${{ matrix.setup_cmd }}
+          SETTLE_SECONDS: ${{ matrix.settle_seconds }}
           SMOKE_CONF: ${{ matrix.conf }}
         run: bash .github/scripts/benchmark-smoke.sh

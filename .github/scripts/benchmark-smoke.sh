@@ -9,6 +9,7 @@
 #   WAIT_PORT      等待容器端口可连的端口，空则跳过等待
 #   READY_LOG      容器日志里出现即视为就绪的字符串（端口先于服务就绪的库用），可空
 #   SETUP_CMD      起库后、压测前执行的命令（如预建库），可空
+#   SETTLE_SECONDS 等端口/就绪后额外等待的秒数（就绪不可观测的库用），默认 0
 #   SMOKE_CONF     追加到 config.properties 的多行配置
 #
 # 退出码 0 表示冒烟通过；任何一项断言失败都返回 1，并把压测日志尾部打到 stdout。
@@ -21,6 +22,7 @@ DOCKER_ARGS="${DOCKER_ARGS:-}"
 WAIT_PORT="${WAIT_PORT:-}"
 READY_LOG="${READY_LOG:-}"
 SETUP_CMD="${SETUP_CMD:-}"
+SETTLE_SECONDS="${SETTLE_SECONDS:-0}"
 SMOKE_CONF="${SMOKE_CONF:?SMOKE_CONF 必须设置}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -65,7 +67,10 @@ if [ -n "${IMAGE}" ]; then
   log "启动容器 ${IMAGE}"
   docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
   # shellcheck disable=SC2086
-  docker run -d --name "${CONTAINER}" ${DOCKER_ARGS} "${IMAGE}"
+  if ! docker run -d --name "${CONTAINER}" ${DOCKER_ARGS} "${IMAGE}"; then
+    log "ERROR: 容器启动失败（镜像 ${IMAGE}）"
+    exit 1
+  fi
   STARTED_CONTAINER=1
 fi
 
@@ -97,6 +102,11 @@ if [ -n "${READY_LOG}" ] && [ "${STARTED_CONTAINER}" = "1" ]; then
     fi
     sleep 2
   done
+fi
+
+if [ "${SETTLE_SECONDS}" -gt 0 ]; then
+  log "额外等待 ${SETTLE_SECONDS} 秒让服务完成内部初始化"
+  sleep "${SETTLE_SECONDS}"
 fi
 
 # 部分库（SQL Server）端口通了但实例还在初始化，给一小段缓冲；
