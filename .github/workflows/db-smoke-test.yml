@@ -140,10 +140,24 @@ jobs:
               ln -sf "$(cd /tmp/tdlibs && ls libtaos.so.3.* | head -1)" /tmp/tdlibs/libtaos.so
               ln -sf "$(cd /tmp/tdlibs && ls libtaosnative.so.3.* | head -1)" /tmp/tdlibs/libtaosnative.so
               echo "LD_LIBRARY_PATH=/tmp/tdlibs" >> "$GITHUB_ENV"
-              # libtaos 的 ELF 头要求可执行栈，新内核/glibc 会拒绝（cannot enable
-              # executable stack ... Invalid argument），清掉这个标记后才能加载。
-              sudo apt-get install -y -qq execstack >/dev/null 2>&1 || true
-              sudo execstack --clear-execstack /tmp/tdlibs/*.so.* || true
+              # libtaos 的 PT_GNU_STACK 带 PF_X（要求可执行栈），新内核/glibc 会拒绝，
+              # 报 cannot enable executable stack ... Invalid argument。
+              # 直接改 ELF 程序头把 PF_X 清掉，不依赖 execstack 包。
+              python3 - <<'PYEOF'
+              import glob, struct
+              for path in glob.glob('/tmp/tdlibs/*.so.*'):
+                  data = bytearray(open(path, 'rb').read())
+                  phoff = struct.unpack_from('<Q', data, 0x20)[0]
+                  phentsize = struct.unpack_from('<H', data, 0x36)[0]
+                  phnum = struct.unpack_from('<H', data, 0x38)[0]
+                  for i in range(phnum):
+                      off = phoff + i * phentsize
+                      if struct.unpack_from('<I', data, off)[0] == 0x6474e551:
+                          flags = struct.unpack_from('<I', data, off + 4)[0]
+                          struct.pack_into('<I', data, off + 4, flags & ~0x1)
+                          print(f'cleared execstack: {path} ({flags:#x} -> {flags & ~0x1:#x})')
+                  open(path, 'wb').write(data)
+              PYEOF
               ls -lL /tmp/tdlibs | head
             diag_cmd: |
               export LD_LIBRARY_PATH=/tmp/tdlibs
