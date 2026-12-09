@@ -136,6 +136,43 @@ jobs:
   #----end----
 
   #----start----
+  # 一个 ISO 周只留最新的一个 release：同周里更早的自动清掉。
+  # 只删 release 不动 tag，需要时还能按 tag 重新发布。
+  prune-releases:
+    runs-on: ubuntu-latest
+    needs: [collect,compile]
+    # 构建没成功就不清，免得把上周的产物删了却什么也没发出来
+    if: needs.collect.result == 'success' && needs.compile.result == 'success' && needs.collect.outputs.skip != 'true'
+    timeout-minutes: 10
+    steps:
+      - name: Delete older releases of this ISO week
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          CURRENT_TAG: ${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}-java17
+          TAG_DATE: ${{ needs.collect.outputs.date }}
+        run: |
+          week=$(date -u -d "$TAG_DATE" +%G-%V)
+          java_suffix="${CURRENT_TAG##*-java}"
+          echo "week=$week current_tag=$CURRENT_TAG"
+          # 只处理本 workflow 打出来的 tag 且发布者是 bot，别人手工发的 release 一概不碰
+          gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | [.id, .tag_name, .author.login] | @tsv' |
+          while IFS=$'\t' read -r id tag who; do
+            # 短 SHA 不一定是 7 位（仓库大了 git 会给 8 位），别写死
+            if ! [[ "$tag" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})-[0-9a-f]{7,40}-java([0-9]+)$ ]]; then
+              continue
+            fi
+            [ "${BASH_REMATCH[2]}" = "$java_suffix" ] || continue
+            [ "$tag" = "$CURRENT_TAG" ] && continue
+            [ "$who" = "github-actions[bot]" ] || continue
+            [ "$(date -u -d "${BASH_REMATCH[1]}" +%G-%V)" = "$week" ] || continue
+            echo "deleting older release: $tag (id $id)"
+            gh api -X DELETE "repos/$REPO/releases/$id"
+          done
+  #----end----
+
+  #----start----
   push-commit:
     runs-on: ubuntu-latest
     needs: [collect,compile]
