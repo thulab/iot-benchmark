@@ -106,12 +106,33 @@ jobs:
         with:
           distribution: 'zulu'
           java-version: ${{ matrix.java_version }}
-          cache: maven
+      # 缓存 maven 本地仓库。
+      # 不用 setup-java 的 cache: maven：它的 key 只含所有 pom 的哈希，依赖一变整棵树重新下；
+      # 本 workflow 在 master 推送时 7 条腿同时冷启动，会打到 central 的 429。
+      # 这里 key 按「模块 + JDK + 缓存版本 + pom 哈希」分段：模块段避免 influxdb 与 influxdb-2.0、
+      # timescaledb 与 timescaledb-cluster 这类前缀互相命中；jdk 段为将来加第二个 JDK 留出隔离；
+      # v1 段是手工整体 bust 用的开关（改 v2 即全部作废）。restore-keys 由近到远回退，
+      # pom 变了先复用同模块上一版缓存、只补新增依赖，跨模块那条只作最后兜底（Maven 会补齐缺失项）。
+      - name: Restore maven repository cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ matrix.release_db }}-jdk${{ matrix.java_version }}-v1-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ matrix.release_db }}-jdk${{ matrix.java_version }}-v1-
+            maven-${{ runner.os }}-${{ matrix.release_db }}-jdk${{ matrix.java_version }}-
+            maven-${{ runner.os }}-
       # compile benchmark
       - name: Build benchmark binaries
         id: compile-benchmark
+        env:
+          # resolver 1.9.x（Maven 3.9）默认对 429/503 重试 3 次，退避间隔 5s 起按次数递增、
+          # 上限 300s，并优先采用响应的 Retry-After；这里只把次数提到 5，间隔沿用默认。
+          MAVEN_OPTS: -Daether.connector.http.retryHandler.count=5
         run: |
           cd ${{ github.workspace }}/iot-benchmark
+          # 留下实际使用的 Maven / resolver 版本，重试行为依赖它
+          mvn -v
           mvn -B clean package -DskipTests -am -pl core,${{ matrix.release_db }}
           mv ${{ github.workspace }}/iot-benchmark/${{ matrix.release_db }}/target/iot-benchmark-${{ matrix.release_db }}.zip ${{ github.workspace }}/iot-benchmark-${{ matrix.release_db }}-java${{ matrix.java_version }}.zip
           ls -l ${{ github.workspace }}
