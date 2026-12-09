@@ -35,7 +35,13 @@ log() { echo "[smoke] $*"; }
 
 dump_logs() {
   if [ -f "${WORK_DIR}/benchmark.log" ]; then
-    log "===== benchmark.log (tail 120) ====="
+    for f in "${DIST_DIR}"/logs/log_error.log "${DIST_DIR}"/logs/log_warn.log; do
+    if [ -f "${f}" ]; then
+      log "===== ${f#${DIST_DIR}/} (tail 80) ====="
+      tail -80 "${f}"
+    fi
+  done
+  log "===== benchmark.log (tail 120) ====="
     tail -n 120 "${WORK_DIR}/benchmark.log" || true
   fi
   if [ "${STARTED_CONTAINER}" = "1" ]; then
