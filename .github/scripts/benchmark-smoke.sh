@@ -73,7 +73,20 @@ if [ -n "${IMAGE}" ]; then
   log "启动容器 ${IMAGE}"
   docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
   # shellcheck disable=SC2086
-  if ! docker run -d --name "${CONTAINER}" ${DOCKER_ARGS} "${IMAGE}"; then
+  # runner 上偶发 docker 网络驱动报错（failed to set up container networking），重试几次。
+  run_ok=0
+  for attempt in 1 2 3; do
+    docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
+    if docker run -d --name "${CONTAINER}" ${DOCKER_ARGS} "${IMAGE}"; then
+      run_ok=1
+      break
+    fi
+    if [ "${attempt}" -lt 3 ]; then
+      log "容器启动失败，${attempt} 次，10 秒后重试"
+      sleep 10
+    fi
+  done
+  if [ "${run_ok}" != "1" ]; then
     log "ERROR: 容器启动失败（镜像 ${IMAGE}）"
     exit 1
   fi
