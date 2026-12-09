@@ -8,6 +8,7 @@ on:
     paths:
       - "core/**"
       - "*/src/main/java/**"
+      - "*/src/main/resources/**"
       - "*/pom.xml"
       - "pom.xml"
       - "configuration/**"
@@ -32,6 +33,9 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      # 12 条腿同时冷启动会把 Maven Central 打到限流（main.yml 记过同类问题），
+      # 限 4 路并行，配合构建步的重试与按模块缓存。
+      max-parallel: 4
       matrix:
         include:
           - name: iotdb-2.0
@@ -64,7 +68,7 @@ jobs:
 
           - name: influxdb
             module: influxdb
-            image: influxdb:1.8
+            image: influxdb:1.8.10
             docker_args: -p 18086:8086
             wait_port: 18086
             conf: |
@@ -75,7 +79,7 @@ jobs:
 
           - name: influxdb-2.0
             module: influxdb-2.0
-            image: influxdb:2.7
+            image: influxdb:2.7.12
             docker_args: >-
               -p 18087:8086
               -e DOCKER_INFLUXDB_INIT_MODE=setup
@@ -320,7 +324,15 @@ jobs:
       - name: Build ${{ matrix.module }}
         env:
           MAVEN_OPTS: -Daether.connector.http.retryHandler.count=5
-        run: mvn -B -pl "${{ matrix.module }}" -am package -DskipTests
+        run: |
+          for attempt in 1 2 3; do
+            if mvn -B -pl "${{ matrix.module }}" -am package -DskipTests; then
+              exit 0
+            fi
+            echo "构建失败，第 ${attempt} 次，30 秒后重试"
+            sleep 30
+          done
+          exit 1
 
       - name: Install database client
         if: ${{ matrix.client_setup != '' }}

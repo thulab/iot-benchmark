@@ -111,7 +111,10 @@ fi
 if [ -n "${READY_LOG}" ] && [ "${STARTED_CONTAINER}" = "1" ]; then
   log "等待容器日志出现：${READY_LOG}"
   for i in $(seq 1 90); do
-    if docker logs "${CONTAINER}" 2>&1 | grep -qF "${READY_LOG}"; then
+    # 先整段取回日志再匹配：`docker logs | grep -q` 在 grep 提前退出时会让 docker 收到 SIGPIPE，
+    # pipefail 下整条管道判失败，出现「明明就绪却一直重试到超时」。
+    container_logs="$(docker logs "${CONTAINER}" 2>&1 || true)"
+    if printf '%s\n' "${container_logs}" | grep -qF "${READY_LOG}"; then
       log "服务已就绪（第 ${i} 次探测）"
       break
     fi
