@@ -140,6 +140,10 @@ jobs:
               ln -sf "$(cd /tmp/tdlibs && ls libtaos.so.3.* | head -1)" /tmp/tdlibs/libtaos.so
               ln -sf "$(cd /tmp/tdlibs && ls libtaosnative.so.3.* | head -1)" /tmp/tdlibs/libtaosnative.so
               echo "LD_LIBRARY_PATH=/tmp/tdlibs" >> "$GITHUB_ENV"
+              # libtaos 初始化时会往 /var/log/taos、/etc/taos 写日志与配置，
+              # 非 root 运行时报 JNI ERROR (0x2354): Permission denied，先把目录交给当前用户。
+              sudo mkdir -p /var/log/taos /etc/taos
+              sudo chown -R "$(id -u):$(id -g)" /var/log/taos /etc/taos
               # libtaos 的 PT_GNU_STACK 带 PF_X（要求可执行栈），新内核/glibc 会拒绝，
               # 报 cannot enable executable stack ... Invalid argument。
               # 直接改 ELF 程序头把 PF_X 清掉，不依赖 execstack 包。
