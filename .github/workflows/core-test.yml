@@ -6,20 +6,41 @@ on:
   pull_request:
     branches:
       - master
+
+permissions:
+  contents: read
+
+# PR 连推时取消上一次未跑完的 run
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   core-unit-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: checkout
-        uses: actions/checkout@v4
-        with:
-          path: iot-benchmark
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'zulu'
           java-version: 17
+          cache: maven
       - name: run core unit tests
-        run: |
-          cd ${{ github.workspace }}/iot-benchmark
-          mvn -B test -pl core
+        run: mvn -B test -pl core
+  all-in-one-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'zulu'
+          java-version: 17
+          cache: maven
+      - name: run all-in-one unit tests
+        run: mvn -B -pl all-in-one -am -Dtest=DedupToolTest -Dsurefire.failIfNoSpecifiedTests=false test
