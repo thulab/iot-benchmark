@@ -307,6 +307,8 @@ jobs:
 
       - name: 安装数据库客户端（按需）
         if: ${{ matrix.client_setup != '' }}
+        env:
+          IMAGE: ${{ matrix.image }}
         run: ${{ matrix.client_setup }}
 
       - name: Smoke test
