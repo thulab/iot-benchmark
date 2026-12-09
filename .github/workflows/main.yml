@@ -136,40 +136,49 @@ jobs:
   #----end----
 
   #----start----
-  # 一个 ISO 周只留最新的一个 release：同周里更早的自动清掉。
-  # 只删 release 不动 tag，需要时还能按 tag 重新发布。
+  # 同一波发布只留最新一个：新 release 出现时，删掉它之前 BURST_DAYS 天内发布的旧 release。
+  # 用连续时间而不是自然周遭界，周日和周一发的两个不会因为跨周都被留下；
+  # 间隔超过 BURST_DAYS 的视为不同批次，各留各的。只删 release 不动 tag。
   prune-releases:
     runs-on: ubuntu-latest
     needs: [collect,compile]
-    # 构建没成功就不清，免得把上周的产物删了却什么也没发出来
+    # 构建没成功就不清，免得把上一批的产物删了却什么也没发出来
     if: needs.collect.result == 'success' && needs.compile.result == 'success' && needs.collect.outputs.skip != 'true'
     timeout-minutes: 10
+    env:
+      BURST_DAYS: 3
     steps:
-      - name: Delete older releases of this ISO week
+      - name: Delete older releases of the same burst
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           CURRENT_TAG: ${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}-java17
-          TAG_DATE: ${{ needs.collect.outputs.date }}
         run: |
-          week=$(date -u -d "$TAG_DATE" +%G-%V)
           java_suffix="${CURRENT_TAG##*-java}"
-          echo "week=$week current_tag=$CURRENT_TAG"
           # 只处理本 workflow 打出来的 tag 且发布者是 bot，别人手工发的 release 一概不碰
           gh api --paginate "repos/$REPO/releases?per_page=100" \
-            --jq '.[] | [.id, .tag_name, .author.login] | @tsv' |
-          while IFS=$'\t' read -r id tag who; do
+            --jq '.[] | [.id, .tag_name, .author.login, .created_at] | @tsv' > /tmp/releases.tsv
+          cur_ts=$(awk -F'\t' -v t="$CURRENT_TAG" '$2 == t {print $4}' /tmp/releases.tsv | head -n 1)
+          if [ -z "$cur_ts" ]; then
+            echo "release $CURRENT_TAG not visible yet, nothing to prune"
+            exit 0
+          fi
+          cur_ts=$(date -u -d "$cur_ts" +%s)
+          echo "current_tag=$CURRENT_TAG burst_days=$BURST_DAYS"
+          while IFS=$'\t' read -r id tag who created; do
             # 短 SHA 不一定是 7 位（仓库大了 git 会给 8 位），别写死
-            if ! [[ "$tag" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})-[0-9a-f]{7,40}-java([0-9]+)$ ]]; then
+            if ! [[ "$tag" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7,40}-java([0-9]+)$ ]]; then
               continue
             fi
-            [ "${BASH_REMATCH[2]}" = "$java_suffix" ] || continue
-            [ "$tag" = "$CURRENT_TAG" ] && continue
-            [ "$who" = "github-actions[bot]" ] || continue
-            [ "$(date -u -d "${BASH_REMATCH[1]}" +%G-%V)" = "$week" ] || continue
-            echo "deleting older release: $tag (id $id)"
+            if [ "${BASH_REMATCH[1]}" != "$java_suffix" ]; then continue; fi
+            if [ "$tag" = "$CURRENT_TAG" ]; then continue; fi
+            if [ "$who" != "github-actions[bot]" ]; then continue; fi
+            ts=$(date -u -d "$created" +%s)
+            if [ "$ts" -ge "$cur_ts" ]; then continue; fi
+            if [ $(( (cur_ts - ts) / 86400 )) -ge "$BURST_DAYS" ]; then continue; fi
+            echo "deleting older release: $tag (within $BURST_DAYS days)"
             gh api -X DELETE "repos/$REPO/releases/$id"
-          done
+          done < /tmp/releases.tsv
   #----end----
 
   #----start----
