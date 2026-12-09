@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iot.benchmark.iotdb200;
 import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iot.benchmark.entity.Batch.Batch;
+import cn.edu.tsinghua.iot.benchmark.entity.Batch.MultiDeviceBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
@@ -29,6 +30,7 @@ import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.measurement.Status;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
+import cn.edu.tsinghua.iot.benchmark.tsdb.TsdbException;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBSwitch;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -185,13 +187,68 @@ public class IoTDBRestAPITest {
     assertEquals("REST query failed", status.getErrorMessage());
   }
 
+  @Test
+  public void queryBusinessFailureDoesNotReportSuccess() throws Exception {
+    server.enqueue(jsonResponse(500));
+
+    try (IoTDBRestAPI restAPI = newRestAPI()) {
+      Status status = executeQuery(restAPI, "select * from table_0");
+
+      assertFalse(status.isOk());
+      assertNotNull(status.getException());
+    }
+  }
+
+  @Test
+  public void quotedQuerySurvivesJsonSerialization() throws Exception {
+    server.enqueue(new MockResponse().setBody("{\"values\":[[1],[2]]}"));
+    String sql = "select \"s_0\" from table_0";
+
+    try (IoTDBRestAPI restAPI = newRestAPI()) {
+      Status status = executeQuery(restAPI, sql);
+
+      assertTrue(status.isOk());
+      assertEquals(2, status.getQueryResultPointNum());
+      RecordedRequest request = server.takeRequest();
+      JsonObject payload = JsonParser.parseString(request.getBody().readUtf8()).getAsJsonObject();
+      assertEquals(sql, payload.get("sql").getAsString());
+    }
+  }
+
+  @Test(expected = TsdbException.class)
+  public void cleanupRejectsBusinessErrors() throws Exception {
+    server.enqueue(jsonResponse(500));
+
+    try (IoTDBRestAPI restAPI = newRestAPI()) {
+      restAPI.cleanup();
+    }
+  }
+
+  @Test
+  public void multiDeviceInsertSendsEveryDeviceAndRetainsFailures() throws Exception {
+    server.enqueue(jsonResponse(200));
+    server.enqueue(jsonResponse(500));
+    Batch device = newBatch();
+    MultiDeviceBatch batch = new MultiDeviceBatch(2);
+    batch.addSchemaAndContent(device.getDeviceSchema(), device.getRecords());
+    batch.addSchemaAndContent(device.getDeviceSchema(), device.getRecords());
+
+    try (IoTDBRestAPI restAPI = newRestAPI()) {
+      Status status = restAPI.insertOneBatchWithCheck(batch);
+
+      assertFalse(status.isOk());
+      assertNotNull(status.getException());
+      assertEquals(2, server.getRequestCount());
+    }
+  }
+
   private IoTDBRestAPI newRestAPI() throws Exception {
     DBConfig dbConfig = new DBConfig();
     dbConfig.setDB_SWITCH(DBSwitch.DB_IOT_200_REST);
     dbConfig.setHOST(Collections.singletonList("127.0.0.1"));
     dbConfig.setPORT(Collections.singletonList("6667"));
     dbConfig.setDB_NAME("benchmark");
-    return new IoTDBRestAPI(dbConfig, true);
+    return new IoTDBRestAPI(dbConfig);
   }
 
   private Status executeQuery(IoTDBRestAPI restAPI, String sql) throws Exception {

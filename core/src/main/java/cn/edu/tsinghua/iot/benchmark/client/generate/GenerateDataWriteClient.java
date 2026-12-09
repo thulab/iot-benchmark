@@ -57,13 +57,15 @@ public class GenerateDataWriteClient extends GenerateBaseClient {
         for (int j = 0; j < innerLoop; j++) {
           IBatch batch = dataWorkLoad.getOneBatch();
           if (checkBatch(batch)) {
-            dataWriter.writeBatch(batch, insertLoopIndex);
+            if (!dataWriter.writeBatch(batch, insertLoopIndex)) {
+              throw new IllegalStateException("Cannot write dataset batch");
+            }
           }
         }
       }
       insertLoopIndex++;
     } catch (Exception e) {
-      LOGGER.error("Failed to insert one batch data because ", e);
+      throw new IllegalStateException("Dataset generation failed", e);
     }
     return true;
   }

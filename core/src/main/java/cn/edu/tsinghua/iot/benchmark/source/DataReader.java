@@ -23,9 +23,11 @@ import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
 
+import java.io.Closeable;
+import java.io.IOException;
 import java.util.List;
 
-public abstract class DataReader {
+public abstract class DataReader implements Closeable {
 
   protected static final Config config = ConfigDescriptor.getInstance().getConfig();
   protected final List<String> files;
@@ -49,4 +51,7 @@ public abstract class DataReader {
 
   /** convert the cachedLines to Record list */
   public abstract IBatch nextBatch();
+
+  @Override
+  public void close() throws IOException {}
 }

@@ -148,11 +148,16 @@ public class DBFactory {
       Class<?> databaseClass = Class.forName(dbClass);
       Constructor<?> constructor = databaseClass.getConstructor(DBConfig.class);
       return (IDatabase) constructor.newInstance(dbConfig);
+    } catch (InvocationTargetException e) {
+      Throwable cause = e.getTargetException();
+      LOGGER.error(
+          "Adapter {} failed during construction ({})",
+          dbConfig.getDB_SWITCH(),
+          cause.getClass().getSimpleName());
     } catch (InstantiationException
         | IllegalAccessException
         | ClassNotFoundException
-        | NoSuchMethodException
-        | InvocationTargetException e) {
+        | NoSuchMethodException e) {
       LOGGER.error("Failed to instantiate database {}", dbConfig.getDB_SWITCH(), e);
     }
     throw new SQLException("init database " + dbConfig.getDB_SWITCH() + " failed");

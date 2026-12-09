@@ -36,6 +36,7 @@ import cn.edu.tsinghua.iot.benchmark.tsdb.fakedb.FakeDB;
 import cn.edu.tsinghua.iot.benchmark.workload.query.impl.AggRangeQuery;
 import cn.edu.tsinghua.iot.benchmark.workload.query.impl.AggRangeValueQuery;
 import cn.edu.tsinghua.iot.benchmark.workload.query.impl.DeviceQuery;
+import cn.edu.tsinghua.iot.benchmark.workload.query.impl.RangeQuery;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -46,6 +47,7 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.fail;
 
@@ -166,6 +168,34 @@ public class DBWrapperTest extends BenchmarkTestBase {
     assertEquals(1L, measurement.getOkOperationNum(Operation.DEVICE_QUERY));
   }
 
+  @Test
+  public void differentReadResultsAreCountedAsFailedComparisons() throws Exception {
+    DeviceSchema schema = new DeviceSchema();
+    schema.setDevice("d_0");
+    DBWrapper wrapper =
+        DBWrapper.forTest(List.of(new RecordReturningDB(), new RecordReturningDB(2)));
+    Status status = wrapper.deviceQuery(new DeviceQuery(schema));
+    assertFalse(status.isOk());
+    assertEquals(0, wrapper.getMeasurement().getOkOperationNum(Operation.DEVICE_QUERY));
+    assertEquals(1, wrapper.getMeasurement().getFailOperationNum(Operation.DEVICE_QUERY));
+  }
+
+  @Test
+  public void failedAdapterWithoutExceptionIsCountedOnceAndReturnsFailure() {
+    FakeDB failed =
+        new FakeDB() {
+          @Override
+          public Status rangeQuery(RangeQuery query) {
+            return new Status(false);
+          }
+        };
+    DBWrapper wrapper = DBWrapper.forTest(List.of(failed, new FakeDB()));
+    Status status = wrapper.rangeQuery(new RangeQuery(List.of(), 0L, 1L));
+    assertFalse(status.isOk());
+    assertEquals(1, wrapper.getMeasurement().getOkOperationNum(Operation.RANGE_QUERY));
+    assertEquals(1, wrapper.getMeasurement().getFailOperationNum(Operation.RANGE_QUERY));
+  }
+
   /** Returns a preset (possibly null) device summary, ignoring the query. */
   private static class FixedSummaryDB extends FakeDB {
     private final DeviceSummary summary;
@@ -182,12 +212,22 @@ public class DBWrapperTest extends BenchmarkTestBase {
 
   /** Returns a successful device query with a single record row. */
   private static class RecordReturningDB extends FakeDB {
+    private final int value;
+
+    RecordReturningDB() {
+      this(1);
+    }
+
+    RecordReturningDB(int value) {
+      this.value = value;
+    }
+
     @Override
     public Status deviceQuery(DeviceQuery deviceQuery) {
       List<List<Object>> records = new ArrayList<>();
       List<Object> row = new ArrayList<>();
       row.add(0L);
-      row.add(1);
+      row.add(value);
       records.add(row);
       return new Status(true, 1, "fake-sql", records);
     }

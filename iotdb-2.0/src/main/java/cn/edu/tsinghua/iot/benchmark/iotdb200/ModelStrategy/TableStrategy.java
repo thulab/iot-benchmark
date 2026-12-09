@@ -19,7 +19,6 @@
 
 package cn.edu.tsinghua.iot.benchmark.iotdb200.ModelStrategy;
 
-import org.apache.iotdb.isession.SessionDataSet;
 import org.apache.iotdb.rpc.IoTDBConnectionException;
 import org.apache.iotdb.rpc.StatementExecutionException;
 
@@ -30,8 +29,8 @@ import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.ColumnCategory;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.iotdb200.DMLStrategy.SessionManager;
-import cn.edu.tsinghua.iot.benchmark.iotdb200.IoTDB;
 import cn.edu.tsinghua.iot.benchmark.iotdb200.TimeseriesSchema;
+import cn.edu.tsinghua.iot.benchmark.iotdb200.utils.IoTDBUtils;
 import cn.edu.tsinghua.iot.benchmark.mode.enums.BenchmarkMode;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
@@ -56,8 +55,6 @@ public class TableStrategy extends IoTDBModelStrategy {
 
   public TableStrategy(DBConfig dbConfig) {
     super(dbConfig);
-    ROOT_SERIES_NAME = IoTDB.ROOT_SERIES_NAME;
-    queryBaseOffset = 1;
   }
 
   @Override
@@ -84,7 +81,7 @@ public class TableStrategy extends IoTDBModelStrategy {
     for (String databaseName : databaseNames) {
       try {
         metaSession.executeNonQueryStatement(
-            "CREATE DATABASE " + dbConfig.getDB_NAME() + "_" + databaseName);
+            "CREATE DATABASE IF NOT EXISTS " + dbConfig.getDB_NAME() + "_" + databaseName);
       } catch (Exception e) {
         handleRegisterException(e);
       }
@@ -453,7 +450,7 @@ public class TableStrategy extends IoTDBModelStrategy {
 
   @Override
   public int getQueryOffset() {
-    return queryBaseOffset;
+    return 1;
   }
 
   // TODO 用 count
@@ -581,21 +578,8 @@ public class TableStrategy extends IoTDBModelStrategy {
   @Override
   public void sessionCleanupImpl(SessionManager sessionManager)
       throws IoTDBConnectionException, StatementExecutionException {
-    try (SessionDataSet dataSet = sessionManager.executeQueryStatement("show databases")) {
-      while (dataSet.hasNext()) {
-        String databaseName = dataSet.next().getFields().get(0).toString();
-        // filter default database
-        if (databaseName.contains(".")) {
-          continue;
-        }
-        if (databaseName.contains(dbConfig.getDB_NAME())) {
-          sessionManager.executeNonQueryStatement("drop database " + databaseName);
-        }
-      }
-    } catch (IoTDBConnectionException e) {
-      LOGGER.warn("Failed to connect to IoTDB:{}", e.getMessage());
-    } catch (StatementExecutionException e) {
-      LOGGER.warn("Failed to execute statement:{}", e.getMessage());
+    for (String sql : IoTDBUtils.getCleanupStatements(dbConfig, config, true)) {
+      sessionManager.executeNonQueryStatement(sql);
     }
   }
 

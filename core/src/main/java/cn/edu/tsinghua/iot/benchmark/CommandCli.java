@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iot.benchmark;
 
 import cn.edu.tsinghua.iot.benchmark.conf.Constants;
 import org.apache.commons.cli.CommandLine;
-import org.apache.commons.cli.CommandLineParser;
 import org.apache.commons.cli.DefaultParser;
 import org.apache.commons.cli.HelpFormatter;
 import org.apache.commons.cli.Option;
@@ -32,7 +31,7 @@ public class CommandCli {
   private final String HELP_ARGS = "help";
 
   private final String CONFIG_ARGS = "cf";
-  private final String CONFIG_NAME = "config file";
+  private final String CONFIG_NAME = "config directory";
 
   private static final int MAX_HELP_CONSOLE_WIDTH = 88;
 
@@ -47,58 +46,33 @@ public class CommandCli {
         Option.builder(CONFIG_ARGS)
             .argName(CONFIG_NAME)
             .hasArg()
-            .desc("Config file path (optional)")
+            .desc("Directory containing config.properties and function.xml")
             .build();
     options.addOption(config);
 
     return options;
   }
 
-  /**
-   * parse params and config system property when args contains HELP_ARGS, it will just print help
-   * message when args contains CONFIG_ARGS, it will set configuration for use.
-   */
-  private boolean parseParams(
-      CommandLine commandLine,
-      CommandLineParser parser,
-      Options options,
-      String[] args,
-      HelpFormatter hf) {
+  public boolean init(String[] args) {
+    Options options = createOptions();
+    HelpFormatter formatter = new HelpFormatter();
+    formatter.setWidth(MAX_HELP_CONSOLE_WIDTH);
     try {
-      commandLine = parser.parse(options, args);
+      CommandLine commandLine = new DefaultParser().parse(options, args);
+      if (!commandLine.getArgList().isEmpty()) {
+        throw new ParseException("Unexpected positional arguments");
+      }
       if (commandLine.hasOption(HELP_ARGS)) {
-        hf.printHelp(Constants.CONSOLE_PREFIX, options, true);
+        formatter.printHelp(Constants.CONSOLE_PREFIX, options, true);
         return false;
       }
-
       if (commandLine.hasOption(CONFIG_ARGS)) {
         System.setProperty(Constants.BENCHMARK_CONF, commandLine.getOptionValue(CONFIG_ARGS));
       }
-
+      return true;
     } catch (ParseException e) {
-      System.out.println("Require more params input, please check the following hint.");
-      hf.printHelp(Constants.CONSOLE_PREFIX, options, true);
-      return false;
-    } catch (Exception e) {
-      System.out.println("Error params input, because " + e.getMessage());
-      hf.printHelp(Constants.CONSOLE_PREFIX, options, true);
-      return false;
+      formatter.printHelp(Constants.CONSOLE_PREFIX, options, true);
+      throw new IllegalArgumentException("Invalid benchmark arguments", e);
     }
-    return true;
-  }
-
-  public boolean init(String[] args) {
-    Options options = createOptions();
-    HelpFormatter hf = new HelpFormatter();
-    hf.setWidth(MAX_HELP_CONSOLE_WIDTH);
-    CommandLine commandLine = null;
-    CommandLineParser parser = new DefaultParser();
-
-    if (args == null || args.length == 0) {
-      System.out.println("Require more params input, please check the following hint.");
-      hf.printHelp(Constants.CONSOLE_PREFIX, options, true);
-      return false;
-    }
-    return parseParams(commandLine, parser, options, args, hf);
   }
 }

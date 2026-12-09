@@ -33,6 +33,7 @@ import java.net.UnknownHostException;
 import java.sql.*;
 import java.text.SimpleDateFormat;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -55,16 +56,23 @@ public class MySqlRecorder extends TestDataPersistence {
   private static final SimpleDateFormat projectDateFormat =
       new SimpleDateFormat("yyyy_MM_dd_hh_mm_SSS");
 
-  private static final String URL_TEMPLATE =
-      "jdbc:mysql://%s:%s/%s?user=%s&password=%s&useUnicode=true&characterEncoding=UTF8&useSSL=false&rewriteBatchedStatements=true";
   private static final String URL =
       String.format(
-          URL_TEMPLATE,
+          "jdbc:mysql://%s:%s/%s",
           config.getTEST_DATA_STORE_IP(),
           config.getTEST_DATA_STORE_PORT(),
-          config.getTEST_DATA_STORE_DB(),
-          config.getTEST_DATA_STORE_USER(),
-          config.getTEST_DATA_STORE_PW());
+          config.getTEST_DATA_STORE_DB());
+
+  private static Connection openConnection() throws SQLException {
+    Properties properties = new Properties();
+    properties.setProperty("user", config.getTEST_DATA_STORE_USER());
+    properties.setProperty("password", config.getTEST_DATA_STORE_PW());
+    properties.setProperty("characterEncoding", "UTF-8");
+    properties.setProperty("sslMode", config.isUSE_SSL() ? "VERIFY_IDENTITY" : "PREFERRED");
+    properties.setProperty("rewriteBatchedStatements", "true");
+    return DriverManager.getConnection(URL, properties);
+  }
+
   private static final int BATCH_SIZE = 5000;
   private static final int TIME_OUT = 100;
 
@@ -109,7 +117,7 @@ public class MySqlRecorder extends TestDataPersistence {
     day = dateFormat.format(date);
     try {
       Class.forName(Constants.MYSQL_DRIVENAME);
-      connection = DriverManager.getConnection(URL);
+      connection = openConnection();
       statement = connection.createStatement();
       initTable();
     } catch (SQLException e) {
@@ -211,7 +219,7 @@ public class MySqlRecorder extends TestDataPersistence {
               connection.close();
             }
             Class.forName(Constants.MYSQL_DRIVENAME);
-            connection = DriverManager.getConnection(URL);
+            connection = openConnection();
             statement = connection.createStatement();
           } catch (Exception ex) {
             LOGGER.error("Reconnect to MySQL failed because", ex);
@@ -298,7 +306,7 @@ public class MySqlRecorder extends TestDataPersistence {
           LOGGER.info("Try to reconnect to MySQL");
           try {
             Class.forName(Constants.MYSQL_DRIVENAME);
-            connection = DriverManager.getConnection(URL);
+            connection = openConnection();
           } catch (Exception ex) {
             LOGGER.error("Reconnect to MySQL failed because", ex);
           }

@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iot.benchmark.schema.schemaImpl;
 
 import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.conf.ConfigDescriptor;
-import cn.edu.tsinghua.iot.benchmark.conf.Constants;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.schema.MetaDataSchema;
 import cn.edu.tsinghua.iot.benchmark.schema.MetaUtil;
@@ -31,11 +30,14 @@ import cn.edu.tsinghua.iot.benchmark.utils.CommonAlgorithms;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
+import java.util.stream.Stream;
 
 public class RealMetaDataSchema extends MetaDataSchema {
 
@@ -48,8 +50,8 @@ public class RealMetaDataSchema extends MetaDataSchema {
     String pathStr = config.getFILE_PATH();
     Path path = Paths.get(pathStr);
     // Check the existence of dataset
-    if (!Files.exists(path)) {
-      LOGGER.error("{} dataset does not exit", config.getFILE_PATH());
+    if (!Files.isDirectory(path)) {
+      LOGGER.error("Dataset directory does not exist: {}", path);
       return false;
     }
     // Check the validation of config between benchmark and dataset
@@ -58,9 +60,8 @@ public class RealMetaDataSchema extends MetaDataSchema {
       return false;
     }
     // Load file from dataset
-    Map<String, String> files = new LinkedHashMap<>();
-    getAllFiles(pathStr, files);
-    LOGGER.info("Total files: {}", files.size());
+    Map<String, List<String>> files = getAllFiles(path);
+    LOGGER.info("Total files: {}", files.values().stream().mapToInt(List::size).sum());
 
     // Load sensor type from dataset
     Map<String, List<Sensor>> deviceSchemaMap = schemaReader.getDeviceSchemaList();
@@ -103,38 +104,42 @@ public class RealMetaDataSchema extends MetaDataSchema {
     for (int clientId = 0; clientId < config.getDATA_CLIENT_NUMBER(); clientId++) {
       int fileNumber = deviceDistributionForDataClient.get(clientId);
       for (int fileId = 0; fileId < fileNumber; fileId++, index++) {
-        String device = config.getDEVICE_NAME_PREFIX() + deviceIds.get(index);
-        String filePath = files.get(device);
-        clientFiles.get(clientId).add(filePath);
+        String device = config.getDEVICE_NAME_PREFIX() + MetaUtil.getDeviceId(deviceIds.get(index));
+        List<String> deviceFiles = files.getOrDefault(device, Collections.emptyList());
+        if (!deviceFiles.isEmpty() && !deviceSchemaMap.containsKey(device)) {
+          LOGGER.error("Dataset has CSV files but no schema for {}", device);
+          return false;
+        }
+        clientFiles.get(clientId).addAll(deviceFiles);
       }
+    }
+    if (clientFiles.stream().allMatch(List::isEmpty)) {
+      LOGGER.error("No device CSV files in dataset directory {}", path);
+      return false;
     }
     MetaUtil.setClientFiles(clientFiles);
     return true;
   }
 
-  private static void getAllFiles(String strPath, Map<String, String> files) {
-    File f = new File(strPath);
-    if (f.isDirectory()) {
-      File[] fs = f.listFiles();
-      assert fs != null;
-      for (File f1 : fs) {
-        String fsPath = f1.getAbsolutePath();
-        getAllFiles(fsPath, files);
-      }
-    } else if (f.isFile()) {
-      if (!f.getAbsolutePath().contains(Constants.SCHEMA_PATH)
-          && !f.getAbsolutePath().contains(Constants.INFO_PATH)) {
-        String path = f.getAbsolutePath();
-        char separator = File.separatorChar;
-        int lastIndexOf = path.lastIndexOf(separator);
-        int secondLastIndexOf = path.lastIndexOf(separator, lastIndexOf - 1);
-        if (secondLastIndexOf == -1 || lastIndexOf == -1) {
-          LOGGER.error("Invalid file path: {}", path);
-        } else {
-          String device = path.substring(secondLastIndexOf + 1, lastIndexOf);
-          files.put(device, f.getAbsolutePath());
-        }
-      }
+  static Map<String, List<String>> getAllFiles(Path root) {
+    Map<String, List<String>> files = new LinkedHashMap<>();
+    try (Stream<Path> entries = Files.walk(root)) {
+      entries
+          .filter(path -> !root.equals(path.getParent()))
+          .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+          .filter(path -> path.getFileName().toString().endsWith(".csv"))
+          .sorted(
+              Comparator.comparingInt((Path path) -> path.getFileName().toString().length())
+                  .thenComparing(Path::compareTo))
+          .forEach(
+              path ->
+                  files
+                      .computeIfAbsent(
+                          path.getParent().getFileName().toString(), device -> new ArrayList<>())
+                      .add(path.toAbsolutePath().toString()));
+    } catch (IOException e) {
+      throw new UncheckedIOException("Cannot list dataset files under " + root, e);
     }
+    return files;
   }
 }

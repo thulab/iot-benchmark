@@ -28,6 +28,7 @@ import cn.edu.tsinghua.iot.benchmark.client.real.RealDataSetWriteClient;
 import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iot.benchmark.measurement.Measurement;
+import cn.edu.tsinghua.iot.benchmark.measurement.Status;
 import cn.edu.tsinghua.iot.benchmark.schema.MetaDataSchema;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
@@ -35,11 +36,13 @@ import cn.edu.tsinghua.iot.benchmark.tsdb.DBWrapper;
 import cn.edu.tsinghua.iot.benchmark.tsdb.TsdbException;
 import cn.edu.tsinghua.iot.benchmark.workload.DataWorkLoad;
 import cn.edu.tsinghua.iot.benchmark.workload.QueryWorkLoad;
+import cn.edu.tsinghua.iot.benchmark.workload.RealDataWorkLoad;
 import cn.edu.tsinghua.iot.benchmark.workload.interfaces.IDataWorkLoad;
 import cn.edu.tsinghua.iot.benchmark.workload.interfaces.IQueryWorkLoad;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
@@ -70,6 +73,8 @@ public abstract class DataClient implements Runnable {
 
   /** Control the status */
   protected AtomicBoolean isStop = new AtomicBoolean(false);
+
+  private boolean verificationFailed;
 
   /** Control the end of client */
   private final CountDownLatch countDownLatch;
@@ -127,8 +132,11 @@ public abstract class DataClient implements Runnable {
         barrier.await();
 
         doTest();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("Benchmark client was interrupted", e);
       } catch (Exception e) {
-        LOGGER.error("Unexpected error: ", e);
+        throw new IllegalStateException("Benchmark client " + clientThreadId + " failed", e);
       } finally {
         try {
           if (dbWrapper != null) {
@@ -139,12 +147,30 @@ public abstract class DataClient implements Runnable {
         }
       }
     } finally {
-      countDownLatch.countDown();
+      try {
+        if (dataWorkLoad instanceof RealDataWorkLoad) {
+          ((RealDataWorkLoad) dataWorkLoad).close();
+        }
+      } catch (IOException e) {
+        LOGGER.error("Failed to close dataset input", e);
+      } finally {
+        countDownLatch.countDown();
+      }
     }
   }
 
   public Measurement getMeasurement() {
     return dbWrapper.getMeasurement();
+  }
+
+  protected void recordVerificationStatus(Status status) {
+    if (status == null || !status.isOk()) {
+      verificationFailed = true;
+    }
+  }
+
+  public boolean hasVerificationFailure() {
+    return verificationFailed;
   }
 
   /** Do test, Notice please use `isStop` parameters to control */

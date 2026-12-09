@@ -79,7 +79,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** this class will create more than one connection. */
@@ -87,11 +86,10 @@ public class IoTDB implements IDatabase {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(IoTDB.class);
 
-  public static String DELETE_SERIES_SQL;
-  public static String ROOT_SERIES_NAME;
+  protected final String rootSeriesName;
   private final DBConfig dbConfig;
   private final Random random = new Random(config.getDATA_SEED());
-  private final DMLStrategy dmlStrategy;
+  private DMLStrategy dmlStrategy;
   private final IoTDBModelStrategy modelStrategy;
 
   public static final String ALREADY_KEYWORD = "already";
@@ -104,8 +102,7 @@ public class IoTDB implements IDatabase {
   protected IoTDB(DBConfig dbConfig, boolean initializeDmlStrategy)
       throws IoTDBConnectionException {
     this.dbConfig = dbConfig;
-    ROOT_SERIES_NAME = "root." + dbConfig.getDB_NAME();
-    DELETE_SERIES_SQL = "delete storage group root." + dbConfig.getDB_NAME() + ".*";
+    rootSeriesName = "root." + dbConfig.getDB_NAME();
     // init IoTDBModelStrategy and DMLStrategy
     modelStrategy =
         config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE
@@ -116,7 +113,6 @@ public class IoTDB implements IDatabase {
       return;
     }
     switch (dbConfig.getDB_SWITCH()) {
-      case DB_IOT_200_REST:
       case DB_IOT_200_SESSION_BY_TABLET:
       case DB_IOT_200_SESSION_BY_RECORD:
       case DB_IOT_200_SESSION_BY_RECORDS:
@@ -142,7 +138,9 @@ public class IoTDB implements IDatabase {
 
   @Override
   public void close() throws TsdbException {
-    dmlStrategy.close();
+    if (dmlStrategy != null) {
+      dmlStrategy.close();
+    }
   }
 
   /**
@@ -156,9 +154,13 @@ public class IoTDB implements IDatabase {
     long start = System.nanoTime();
     if (config.hasWrite()) {
       Map<SessionManager, List<TimeseriesSchema>> sessionManagerListMap = new HashMap<>();
-      SessionManager sessionManager;
+      boolean temporarySession =
+          dbConfig.getDB_SWITCH() == DBSwitch.DB_IOT_200_JDBC
+              || dbConfig.getDB_SWITCH() == DBSwitch.DB_IOT_200_REST;
+      SessionManager sessionManager = null;
+      TsdbException schemaFailure = null;
       try {
-        if (dbConfig.getDB_SWITCH() == DBSwitch.DB_IOT_200_JDBC) {
+        if (temporarySession) {
           if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE) {
             sessionManager = new TableSessionManager(dbConfig);
           } else {
@@ -171,12 +173,17 @@ public class IoTDB implements IDatabase {
         sessionManagerListMap.put(sessionManager, createTimeseries(schemaList));
         modelStrategy.registerSchema(sessionManagerListMap, schemaList);
       } catch (Exception e) {
-        throw new TsdbException(e);
+        schemaFailure = new TsdbException(e);
+        throw schemaFailure;
       } finally {
-        if (!sessionManagerListMap.isEmpty()) {
-          Set<SessionManager> sessions = sessionManagerListMap.keySet();
-          for (SessionManager session : sessions) {
-            session.close();
+        if (temporarySession && sessionManager != null) {
+          try {
+            sessionManager.close();
+          } catch (TsdbException e) {
+            if (schemaFailure == null) {
+              throw e;
+            }
+            schemaFailure.addSuppressed(e);
           }
         }
       }
@@ -214,14 +221,14 @@ public class IoTDB implements IDatabase {
     TimeseriesSchema timeseriesSchema =
         new TimeseriesSchema(deviceSchema, paths, tsDataTypes, tsEncodings, compressionTypes);
     if (config.isVECTOR()) {
-      timeseriesSchema.setDeviceId(IoTDBUtils.getDevicePath(deviceSchema, ROOT_SERIES_NAME));
+      timeseriesSchema.setDeviceId(IoTDBUtils.getDevicePath(deviceSchema, rootSeriesName));
     }
     return timeseriesSchema;
   }
 
   @Override
   public Status insertOneBatch(IBatch batch) throws DBConnectException {
-    String deviceId = IoTDBUtils.getDevicePath(batch.getDeviceSchema(), ROOT_SERIES_NAME);
+    String deviceId = IoTDBUtils.getDevicePath(batch.getDeviceSchema(), rootSeriesName);
     return dmlStrategy.insertOneBatch(batch, deviceId);
   }
 
@@ -584,24 +591,33 @@ public class IoTDB implements IDatabase {
     modelStrategy.addVerificationQueryWhereClause(sql, records, recordMap, deviceSchema);
     int point, line;
     try {
-      List<Integer> resultList = dmlStrategy.verificationQueryImpl(sql.toString(), recordMap);
+      List<Integer> resultList =
+          getVerificationStrategy().verificationQueryImpl(sql.toString(), recordMap);
       point = resultList.get(0);
       line = resultList.get(1);
     } catch (Exception e) {
       LOGGER.error("Query Error: {}", sql, e);
       return new Status(false, new TsdbException("Failed to query"), "Failed to query.");
     }
-    if (recordMap.size() != line) {
-      LOGGER.error("Using SQL: {},Expected line:{} but was: {}", sql, recordMap.size(), line);
+    long expectedPoints = recordMap.values().stream().mapToLong(List::size).sum();
+    if (recordMap.size() != line || expectedPoints != point) {
+      String message =
+          String.format(
+              "IoTDB verification matched %d of %d points across %d of %d rows",
+              point, expectedPoints, line, recordMap.size());
+      return new Status(false, point, new TsdbException(message), message);
     }
     return new Status(true, point);
   }
 
   private List<Object> convertTypeForBlobAndDate(Record record, List<TSDataType> dataTypes) {
-    List<Object> dataValue = record.getRecordDataValue();
+    List<Object> dataValue = new ArrayList<>(record.getRecordDataValue());
     for (int recordValueIndex = 0;
         recordValueIndex < record.getRecordDataValue().size();
         recordValueIndex++) {
+      if (dataValue.get(recordValueIndex) == null) {
+        continue;
+      }
       switch (dataTypes.get(recordValueIndex)) {
         case BLOB:
           // "7I" to "0x3749"
@@ -634,7 +650,7 @@ public class IoTDB implements IDatabase {
     }
     List<List<Object>> result;
     try {
-      result = dmlStrategy.deviceQueryImpl(sql);
+      result = getVerificationStrategy().deviceQueryImpl(sql);
     } catch (Exception e) {
       LOGGER.error("Query Error: {}", sql, e);
       return new Status(false, new TsdbException("Failed to query"), "Failed to query.");
@@ -657,11 +673,12 @@ public class IoTDB implements IDatabase {
   @Override
   public DeviceSummary deviceSummary(DeviceQuery deviceQuery) throws SQLException, TsdbException {
     DeviceSchema schema = deviceQuery.getDeviceSchema();
-    return dmlStrategy.deviceSummary(
-        schema.getDevice(),
-        modelStrategy.getTotalLineNumberSql(schema),
-        modelStrategy.getMaxTimeStampSql(schema),
-        modelStrategy.getMinTimeStampSql(schema));
+    return getVerificationStrategy()
+        .deviceSummary(
+            schema.getDevice(),
+            modelStrategy.getTotalLineNumberSql(schema),
+            modelStrategy.getMaxTimeStampSql(schema),
+            modelStrategy.getMinTimeStampSql(schema));
   }
 
   @Override
@@ -700,8 +717,19 @@ public class IoTDB implements IDatabase {
   }
 
   /** convert deviceSchema and sensor to the format: root.group_1.d_1.s_1 */
-  public static String getSensorPath(DeviceSchema deviceSchema, String sensor) {
-    return IoTDBUtils.getDevicePath(deviceSchema, ROOT_SERIES_NAME) + "." + sensor;
+  private String getSensorPath(DeviceSchema deviceSchema, String sensor) {
+    return IoTDBUtils.getDevicePath(deviceSchema, rootSeriesName) + "." + sensor;
+  }
+
+  private DMLStrategy getVerificationStrategy() throws TsdbException {
+    if (dmlStrategy == null) {
+      try {
+        dmlStrategy = new SessionStrategy(dbConfig, this);
+      } catch (IoTDBConnectionException e) {
+        throw new TsdbException("Could not open the IoTDB session for verification", e);
+      }
+    }
+    return dmlStrategy;
   }
 
   public String getInsertTargetName(DeviceSchema schema) {

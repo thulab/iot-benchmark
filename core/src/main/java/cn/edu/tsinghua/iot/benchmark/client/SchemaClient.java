@@ -26,9 +26,6 @@ import cn.edu.tsinghua.iot.benchmark.schema.MetaDataSchema;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBWrapper;
-import cn.edu.tsinghua.iot.benchmark.tsdb.TsdbException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -37,7 +34,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 
 public class SchemaClient implements Callable<Boolean> {
-  private static final Logger LOGGER = LoggerFactory.getLogger(SchemaClient.class);
 
   protected static Config config = ConfigDescriptor.getInstance().getConfig();
 
@@ -82,37 +78,18 @@ public class SchemaClient implements Callable<Boolean> {
   }
 
   @Override
-  public Boolean call() {
+  public Boolean call() throws Exception {
     try {
-      try {
-        if (dbWrapper != null) {
-          dbWrapper.init();
-        }
-        // wait for that all dataClients start test simultaneously
-        barrier.await();
-
-        // register
-        try {
-          // When the return value is not null, the registerSchema is successful.
-          result = (null != dbWrapper.registerSchema(deviceSchemas));
-        } catch (TsdbException e) {
-          LOGGER.error("Register {} schema failed because ", config.getNET_DEVICE(), e);
-          result = false;
-        }
-      } catch (Exception e) {
-        LOGGER.error("Unexpected error: ", e);
-      } finally {
-        try {
-          if (dbWrapper != null) {
-            dbWrapper.close();
-          }
-        } catch (TsdbException e) {
-          LOGGER.error("Close {} error: ", config.getDbConfig().getDB_SWITCH(), e);
-        }
-      }
-    } finally {
-      countDownLatch.countDown();
+      dbWrapper.init();
+      barrier.await();
+      result = dbWrapper.registerSchema(deviceSchemas) != null;
       return result;
+    } finally {
+      try {
+        dbWrapper.close();
+      } finally {
+        countDownLatch.countDown();
+      }
     }
   }
 

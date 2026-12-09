@@ -33,7 +33,7 @@ configuration/
 1. `benchmark.sh` 只打印启动横幅，并把所有参数继续传给 `bin/startup.sh`。
 2. `startup.sh` 支持 `-cf`、`-heapsize` 和 `-maxheapsize`。
 3. 如果没有传 `-cf`，默认配置目录是 `${BENCHMARK_HOME}/conf`。
-4. `startup.sh` 会把传入的配置路径转换成绝对路径，并检查该路径是否存在。
+4. 两种启动脚本都要求配置目录内存在 `config.properties`。All-in-One 发行包按 Java properties 语法读取 `DB_SWITCH`。
 5. Java 进程会以 `-Dlogback.configurationFile=${benchmark_conf}/logback.xml` 启动。
 6. 当前脚本还会固定传入 `-Duser.timezone=GMT+8`。
 

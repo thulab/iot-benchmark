@@ -49,7 +49,7 @@ import org.slf4j.LoggerFactory;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Objects;
 
 public class DBWrapper implements IDatabase {
 
@@ -74,7 +74,8 @@ public class DBWrapper implements IDatabase {
       } catch (Exception e) {
         // Fail fast. Swallowing this leaves databases empty so every later operation no-ops and
         // the benchmark "succeeds" while reading/writing nothing.
-        throw new IllegalStateException("Failed to initialize database for config:" + dbConfig, e);
+        throw new IllegalStateException(
+            "Failed to initialize database " + dbConfig.getDB_SWITCH(), e);
       }
     }
     PersistenceFactory persistenceFactory = new PersistenceFactory();
@@ -98,29 +99,41 @@ public class DBWrapper implements IDatabase {
 
   @Override
   public Status insertOneBatch(IBatch batch) throws DBConnectException {
-    Status status = null;
+    Status result = new Status(true);
     Operation operation = Operation.INGESTION;
-    try {
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.insertOneBatchWithCheck(batch);
-        status = measureOneBatch(status, operation, batch, start);
+    for (IDatabase database : databases) {
+      long start = System.nanoTime();
+      Status status;
+      try {
+        status = requireStatus(database.insertOneBatchWithCheck(batch));
+      } catch (DBConnectException e) {
+        throw e;
+      } catch (Exception e) {
+        status = new Status(false, e, "Failed to insert batch");
       }
-    } catch (DBConnectException ex) {
-      throw ex;
-    } catch (Exception e) {
-      measurement.addFailOperationNum(operation);
-      measurement.addFailPointNum(operation, batch.nonNullPointNum());
-      recorder.saveOperationResultAsync(
-          operation.getName(),
-          0,
-          batch.nonNullPointNum(),
-          0,
-          e.toString(),
-          batch.getDeviceSchema().getDevice());
-      LOGGER.error("Failed to insert one batch because unexpected exception: ", e);
+      batch.reset();
+      measureOneBatch(status, operation, batch, start);
+      if (result.isOk()) {
+        result = status;
+      }
+    }
+    return result;
+  }
+
+  private static Status requireStatus(Status status) {
+    if (status == null) {
+      return new Status(false, null, "Database adapter returned no status");
     }
     return status;
+  }
+
+  private static String failureMessage(Status status) {
+    if (status.getErrorMessage() != null) {
+      return status.getErrorMessage();
+    }
+    return status.getException() == null
+        ? "Database operation failed"
+        : status.getException().toString();
   }
 
   /** Measure one batch */
@@ -153,363 +166,190 @@ public class DBWrapper implements IDatabase {
           0,
           pointNum,
           0,
-          status.getException().toString(),
+          failureMessage(status),
           batch.getDeviceSchema().getDevice());
-      LOGGER.error("Insert batch failed because", status.getException());
+      LOGGER.error("Insert batch failed: {}", failureMessage(status), status.getException());
     }
     return status;
   }
 
   @Override
   public Status preciseQuery(PreciseQuery preciseQuery) {
-    Status status = null;
-    Operation operation = Operation.PRECISE_QUERY;
-    String device = "No Device";
-    if (preciseQuery.getDeviceSchema().size() > 0) {
-      device = preciseQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.preciseQuery(preciseQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(preciseQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        preciseQuery,
+        Operation.PRECISE_QUERY,
+        firstDevice(preciseQuery.getDeviceSchema()),
+        database -> database.preciseQuery(preciseQuery));
   }
 
   @Override
   public Status rangeQuery(RangeQuery rangeQuery) {
-    Status status = null;
-    Operation operation = Operation.RANGE_QUERY;
-    String device = "No Device";
-    if (rangeQuery.getDeviceSchema().size() > 0) {
-      device = rangeQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.rangeQuery(rangeQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(rangeQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        rangeQuery,
+        Operation.RANGE_QUERY,
+        firstDevice(rangeQuery.getDeviceSchema()),
+        database -> database.rangeQuery(rangeQuery));
   }
 
   @Override
   public Status valueRangeQuery(ValueRangeQuery valueRangeQuery) {
-    Status status = null;
-    Operation operation = Operation.VALUE_RANGE_QUERY;
-    String device = "No Device";
-    if (valueRangeQuery.getDeviceSchema().size() > 0) {
-      device = valueRangeQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.valueRangeQuery(valueRangeQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(valueRangeQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        valueRangeQuery,
+        Operation.VALUE_RANGE_QUERY,
+        firstDevice(valueRangeQuery.getDeviceSchema()),
+        database -> database.valueRangeQuery(valueRangeQuery));
   }
 
   @Override
   public Status aggRangeQuery(AggRangeQuery aggRangeQuery) {
-    Status status = null;
-    Operation operation = Operation.AGG_RANGE_QUERY;
-    String device = "No Device";
-    if (aggRangeQuery.getDeviceSchema().size() > 0) {
-      device = aggRangeQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.aggRangeQuery(aggRangeQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(aggRangeQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        aggRangeQuery,
+        Operation.AGG_RANGE_QUERY,
+        firstDevice(aggRangeQuery.getDeviceSchema()),
+        database -> database.aggRangeQuery(aggRangeQuery));
   }
 
   @Override
   public Status aggValueQuery(AggValueQuery aggValueQuery) {
-    Status status = null;
-    Operation operation = Operation.AGG_VALUE_QUERY;
-    String device = "No Device";
-    if (aggValueQuery.getDeviceSchema().size() > 0) {
-      device = aggValueQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.aggValueQuery(aggValueQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(aggValueQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        aggValueQuery,
+        Operation.AGG_VALUE_QUERY,
+        firstDevice(aggValueQuery.getDeviceSchema()),
+        database -> database.aggValueQuery(aggValueQuery));
   }
 
   @Override
   public Status aggRangeValueQuery(AggRangeValueQuery aggRangeValueQuery) {
-    Status status = null;
-    Operation operation = Operation.AGG_RANGE_VALUE_QUERY;
-    String device = "No Device";
-    if (aggRangeValueQuery.getDeviceSchema().size() > 0) {
-      device = aggRangeValueQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.aggRangeValueQuery(aggRangeValueQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(aggRangeValueQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        aggRangeValueQuery,
+        Operation.AGG_RANGE_VALUE_QUERY,
+        firstDevice(aggRangeValueQuery.getDeviceSchema()),
+        database -> database.aggRangeValueQuery(aggRangeValueQuery));
   }
 
   @Override
   public Status groupByQuery(GroupByQuery groupByQuery) {
-    Status status = null;
-    Operation operation = Operation.GROUP_BY_QUERY;
-    String device = "No Device";
-    if (groupByQuery.getDeviceSchema().size() > 0) {
-      device = groupByQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.groupByQuery(groupByQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(groupByQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        groupByQuery,
+        Operation.GROUP_BY_QUERY,
+        firstDevice(groupByQuery.getDeviceSchema()),
+        database -> database.groupByQuery(groupByQuery));
   }
 
   @Override
   public Status groupByQueryOrderByDesc(GroupByQuery groupByQuery) {
-    Status status = null;
-    Operation operation = Operation.GROUP_BY_QUERY_ORDER_BY_TIME_DESC;
-    String device = "No Device";
-    if (groupByQuery.getDeviceSchema().size() > 0) {
-      device = groupByQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.groupByQueryOrderByDesc(groupByQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(groupByQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        groupByQuery,
+        Operation.GROUP_BY_QUERY_ORDER_BY_TIME_DESC,
+        firstDevice(groupByQuery.getDeviceSchema()),
+        database -> database.groupByQueryOrderByDesc(groupByQuery));
   }
 
   @Override
   public Status latestPointQuery(LatestPointQuery latestPointQuery) {
-    Status status = null;
-    Operation operation = Operation.LATEST_POINT_QUERY;
-    String device = "No Device";
-    if (latestPointQuery.getDeviceSchema().size() > 0) {
-      device = latestPointQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.latestPointQuery(latestPointQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(latestPointQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        latestPointQuery,
+        Operation.LATEST_POINT_QUERY,
+        firstDevice(latestPointQuery.getDeviceSchema()),
+        database -> database.latestPointQuery(latestPointQuery));
   }
 
   @Override
   public Status rangeQueryOrderByDesc(RangeQuery rangeQuery) {
-    Status status = null;
-    Operation operation = Operation.RANGE_QUERY_ORDER_BY_TIME_DESC;
-    String device = "No Device";
-    if (rangeQuery.getDeviceSchema().size() > 0) {
-      device = rangeQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      rangeQuery.setDesc(true);
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.rangeQueryOrderByDesc(rangeQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(rangeQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        rangeQuery,
+        Operation.RANGE_QUERY_ORDER_BY_TIME_DESC,
+        firstDevice(rangeQuery.getDeviceSchema()),
+        database -> database.rangeQueryOrderByDesc(rangeQuery));
   }
 
   @Override
   public Status valueRangeQueryOrderByDesc(ValueRangeQuery valueRangeQuery) {
-    Status status = null;
-    Operation operation = Operation.VALUE_RANGE_QUERY_ORDER_BY_TIME_DESC;
-    String device = "No Device";
-    if (valueRangeQuery.getDeviceSchema().size() > 0) {
-      device = valueRangeQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      valueRangeQuery.setDesc(true);
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.valueRangeQueryOrderByDesc(valueRangeQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(valueRangeQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        valueRangeQuery,
+        Operation.VALUE_RANGE_QUERY_ORDER_BY_TIME_DESC,
+        firstDevice(valueRangeQuery.getDeviceSchema()),
+        database -> database.valueRangeQueryOrderByDesc(valueRangeQuery));
   }
 
   @Override
   public Status setOpQuery(SetOpQuery setOpQuery) {
-
-    Status status = null;
-    Operation operation = Operation.SET_OP_QUERY;
-    String device = "No Device";
-
-    RangeQuery firstChildRangeQuery = setOpQuery.getChildRangeQueries().get(0);
-    if (!firstChildRangeQuery.getDeviceSchema().isEmpty()) {
-      device = firstChildRangeQuery.getDeviceSchema().get(0).getDevice();
-    }
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.setOpQuery(setOpQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(setOpQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    List<RangeQuery> children = setOpQuery.getChildRangeQueries();
+    return executeQuery(
+        setOpQuery,
+        Operation.SET_OP_QUERY,
+        children.isEmpty() ? "No Device" : firstDevice(children.get(0).getDeviceSchema()),
+        database -> database.setOpQuery(setOpQuery));
   }
 
-  /** Using in verification */
   @Override
   public Status verificationQuery(VerificationQuery verificationQuery) {
-    Status status = null;
-    Operation operation = Operation.VERIFICATION_QUERY;
-    String device = verificationQuery.getDeviceSchema().getDevice();
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.verificationQuery(verificationQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        handleQueryOperation(status, operation, device);
-        statuses.add(status);
-      }
-      doComparisonByRecord(verificationQuery, operation, statuses);
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
-    }
-    return status;
+    return executeQuery(
+        verificationQuery,
+        Operation.VERIFICATION_QUERY,
+        verificationQuery.getDeviceSchema().getDevice(),
+        database -> database.verificationQuery(verificationQuery));
   }
 
   @Override
   public Status deviceQuery(DeviceQuery deviceQuery) throws SQLException {
-    Status status = null;
-    Operation operation = Operation.DEVICE_QUERY;
-    String device = deviceQuery.getDeviceSchema().getDevice();
-    try {
-      List<Status> statuses = new ArrayList<>();
-      for (IDatabase database : databases) {
-        long start = System.nanoTime();
-        status = database.deviceQuery(deviceQuery);
-        long end = System.nanoTime();
-        status.setTimeCost(end - start);
-        statuses.add(status);
+    return executeQuery(
+        deviceQuery,
+        Operation.DEVICE_QUERY,
+        deviceQuery.getDeviceSchema().getDevice(),
+        database -> database.deviceQuery(deviceQuery));
+  }
+
+  @FunctionalInterface
+  private interface DatabaseQuery {
+    Status execute(IDatabase database) throws SQLException, TsdbException;
+  }
+
+  private static String firstDevice(List<DeviceSchema> schemas) {
+    return schemas.isEmpty() ? "No Device" : schemas.get(0).getDevice();
+  }
+
+  private Status executeQuery(
+      Query query, Operation operation, String device, DatabaseQuery execute) {
+    List<Status> statuses = new ArrayList<>();
+    Status result = new Status(true);
+    for (IDatabase database : databases) {
+      long start = System.nanoTime();
+      Status status;
+      try {
+        status = requireStatus(execute.execute(database));
+      } catch (Exception e) {
+        status = new Status(false, e, "Database query failed");
       }
-      doPointComparison(statuses, deviceQuery);
-      for (Status sta : statuses) {
-        handleQueryOperation(sta, operation, device);
+      status.setTimeCost(System.nanoTime() - start);
+      statuses.add(status);
+      if (result.isOk()) {
+        result = status;
       }
-    } catch (Exception e) {
-      handleUnexpectedQueryException(operation, e, device);
     }
-    return status;
+    if (result.isOk() && statuses.size() >= 2) {
+      boolean matches;
+      try {
+        matches =
+            query instanceof DeviceQuery
+                ? doPointComparison(statuses, (DeviceQuery) query)
+                : !config.isIS_COMPARISON() || doComparisonByRecord(query, operation, statuses);
+      } catch (RuntimeException e) {
+        Status failure = new Status(false, e, "Could not compare database query results");
+        handleQueryOperation(failure, operation, device);
+        return failure;
+      }
+      if (!matches) {
+        Status failure =
+            new Status(false, null, "Database query results differ or are unavailable");
+        handleQueryOperation(failure, operation, device);
+        return failure;
+      }
+    }
+    for (Status status : statuses) {
+      handleQueryOperation(status, operation, device);
+    }
+    return result;
   }
 
   @Override
@@ -619,132 +459,81 @@ public class DBWrapper implements IDatabase {
         operation.getName(), okPointNum, 0, latencyInMillis, "", device);
   }
 
-  private int doPointComparison(List<Status> statuses, DeviceQuery deviceQuery) {
-    int totalPointNumber = 0;
-
-    if (statuses.size() < 2) {
-      // Point comparison needs two databases (double write); with one it must skip, not crash.
-      LOGGER.error(
-          "Point comparison requires at least two databases but got {}; skipping comparison.",
-          statuses.size());
-      return -1;
-    }
+  private boolean doPointComparison(List<Status> statuses, DeviceQuery deviceQuery) {
     long start = System.nanoTime();
-    Status status1 = statuses.get(0);
-    Status status2 = statuses.get(1);
-    List<List<Object>> records1 = status1.getRecords();
-    List<List<Object>> records2 = status2.getRecords();
-    int lines1 = records1.size();
-    int lines2 = records2.size();
-    if (lines1 != lines2) {
-      LOGGER.error("Line number different. DeviceQuery:" + deviceQuery.getQueryAttrs());
-      return -1;
+    Status first = statuses.get(0);
+    Status second = statuses.get(1);
+    List<List<Object>> records1 = first.getRecords();
+    List<List<Object>> records2 = second.getRecords();
+    if (records1 == null || records2 == null || records1.size() != records2.size()) {
+      LOGGER.error(
+          "Different or missing row counts for device query: {}", deviceQuery.getQueryAttrs());
+      return false;
     }
-    for (int i = 0; i < lines1; i++) {
-      List<Object> record1 = records1.get(i);
-      List<Object> record2 = records2.get(i);
-      StringBuilder stringBuilder1 = new StringBuilder(record1.get(0).toString());
-      StringBuilder stringBuilder2 = new StringBuilder(record2.get(0).toString());
-      // compare
-      if (record1.size() != record2.size()) {
-        LOGGER.error("Column number different. DeviceQuery:" + deviceQuery.getQueryAttrs());
-        return -1;
+    long points = 0;
+    for (int i = 0; i < records1.size(); i++) {
+      List<Object> row = records1.get(i);
+      if (!rowsMatch(row, records2.get(i))) {
+        LOGGER.error(
+            "Different results at row {} for device query: {}", i, deviceQuery.getQueryAttrs());
+        return false;
       }
-      for (int j = 0; j < record1.size(); j++) {
-        stringBuilder1.append(",").append(record1.get(j));
-        stringBuilder2.append(",").append(record2.get(j));
-        if (j != 0) {
-          totalPointNumber++;
-        }
-      }
-      if (!stringBuilder1.toString().equals(stringBuilder2.toString())) {
-        LOGGER.error("DeviceQuery:" + deviceQuery.getQueryAttrs());
-        LOGGER.error("In DB1 line: " + stringBuilder1);
-        LOGGER.error("In DB2 line: " + stringBuilder2);
-        return -1;
+      points += Math.max(0, row.size() - 1);
+    }
+    long elapsed = System.nanoTime() - start;
+    first.setTimeCost(elapsed + first.getTimeCost());
+    second.setTimeCost(elapsed + second.getTimeCost());
+    first.setQueryResultPointNum(points);
+    second.setQueryResultPointNum(points);
+    return true;
+  }
+
+  private static boolean rowsMatch(List<Object> first, List<Object> second) {
+    if (first.size() != second.size()) {
+      return false;
+    }
+    for (int i = 0; i < first.size(); i++) {
+      Object left = first.get(i);
+      Object right = second.get(i);
+      if (!Objects.deepEquals(left, right)
+          && (left == null || right == null || !left.toString().equals(right.toString()))) {
+        return false;
       }
     }
-    long end = System.nanoTime();
-    status1.setTimeCost(end - start + status1.getTimeCost());
-    status2.setTimeCost(end - start + status2.getTimeCost());
-    status1.setQueryResultPointNum(totalPointNumber);
-    status2.setQueryResultPointNum(totalPointNumber);
-    return lines1;
+    return true;
   }
 
   private boolean doComparisonByRecord(Query query, Operation operation, List<Status> statuses) {
-    if (config.isIS_COMPARISON() && statuses.size() >= 2) {
-      Status status1 = statuses.get(0);
-      Status status2 = statuses.get(1);
-      boolean isError = false;
-      if (status1 != null
-          && status2 != null
-          && status1.getRecords() != null
-          && status2.getRecords() != null) {
-        long point1 = status1.getQueryResultPointNum();
-        long point2 = status2.getQueryResultPointNum();
-        if (!hasDifference(operation) && point1 != point2) {
-          isError = true;
-        } else if (point1 != 0) {
-          List<List<Object>> records1 = status1.getRecords();
-          List<List<Object>> records2 = status2.getRecords();
-          boolean needSort = true;
-          if (query instanceof RangeQuery) {
-            if (((RangeQuery) query).isDesc()) {
-              needSort = false;
-            }
-          }
-          if (needSort) {
-            records1.sort(new RecordComparator());
-            records2.sort(new RecordComparator());
-          }
-          // 顺序比较
-          int i = 0, j = 0;
-          for (; i < point1 && j < point2; i++, j++) {
-            String firstLine =
-                records1.get(i).stream().map(String::valueOf).collect(Collectors.joining(","));
-            String secondLine =
-                records2.get(j).stream().map(String::valueOf).collect(Collectors.joining(","));
-            // The number of columns in the result set of the tree model and the table model is
-            // different
-            if (!firstLine.equals(secondLine)) {
-              if (hasDifference(operation)) {
-                int index = records1.get(i).size() - 1;
-                String value = String.valueOf(records1.get(i).get(index));
-                if (null != value && 0 != Integer.parseInt(value)) {
-                  isError = true;
-                  break;
-                } else {
-                  j--;
-                }
-              } else {
-                isError = true;
-                break;
-              }
-            }
-          }
-          if (j != point2) {
-            isError = true;
-          }
-          if (i != point1) {
-            if (hasDifference(operation)) {
-              for (; i < point1; i++) {
-                int index = records1.get(i).size() - 1;
-                String value = String.valueOf(records1.get(i).get(index));
-                if (null != value && 0 != Integer.parseInt(value)) {
-                  isError = true;
-                  break;
-                }
-              }
-            } else {
-              isError = true;
-            }
-          }
-        }
+    Status first = statuses.get(0);
+    Status second = statuses.get(1);
+    if (first.getRecords() == null || second.getRecords() == null) {
+      return false;
+    }
+    boolean allowZeroRows = hasDifference(operation);
+    if (!allowZeroRows && first.getQueryResultPointNum() != second.getQueryResultPointNum()) {
+      doErrorLog(query.getClass().getSimpleName(), first, second);
+      return false;
+    }
+    List<List<Object>> records1 = new ArrayList<>(first.getRecords());
+    List<List<Object>> records2 = new ArrayList<>(second.getRecords());
+    if (!(query instanceof RangeQuery) || !((RangeQuery) query).isDesc()) {
+      records1.sort(new RecordComparator());
+      records2.sort(new RecordComparator());
+    }
+    int next = 0;
+    for (List<Object> row : records1) {
+      if (next < records2.size() && rowsMatch(row, records2.get(next))) {
+        next++;
+      } else if (!allowZeroRows
+          || row.isEmpty()
+          || !"0".equals(String.valueOf(row.get(row.size() - 1)))) {
+        doErrorLog(query.getClass().getSimpleName(), first, second);
+        return false;
       }
-      if (isError) {
-        doErrorLog(query.getClass().getSimpleName(), status1, status2);
-      }
+    }
+    if (next != records2.size()) {
+      doErrorLog(query.getClass().getSimpleName(), first, second);
+      return false;
     }
     return true;
   }
@@ -794,13 +583,13 @@ public class DBWrapper implements IDatabase {
             status.getQueryResultPointNum());
       }
     } else {
-      LOGGER.error("Execution fail: {}", status.getErrorMessage(), status.getException());
+      LOGGER.error("Execution fail: {}", failureMessage(status), status.getException());
       if (config.isUSE_MEASUREMENT()) {
         measurement.addFailOperationNum(operation);
       }
       // currently, we do not have expected result point number for query
       recorder.saveOperationResultAsync(
-          operation.getName(), 0, 0, 0, status.getException().toString(), device);
+          operation.getName(), 0, 0, 0, failureMessage(status), device);
     }
   }
 

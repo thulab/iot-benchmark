@@ -23,6 +23,7 @@ import org.apache.iotdb.isession.template.Template;
 import org.apache.iotdb.isession.util.Version;
 import org.apache.iotdb.rpc.IoTDBConnectionException;
 import org.apache.iotdb.rpc.StatementExecutionException;
+import org.apache.iotdb.rpc.TSStatusCode;
 import org.apache.iotdb.session.Session;
 import org.apache.iotdb.session.template.MeasurementNode;
 
@@ -37,6 +38,7 @@ import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.exception.DBConnectException;
 import cn.edu.tsinghua.iot.benchmark.measurement.Status;
+import cn.edu.tsinghua.iot.benchmark.schema.MetaDataSchema;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import cn.edu.tsinghua.iot.benchmark.tsdb.IDatabase;
@@ -70,6 +72,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
@@ -90,7 +93,6 @@ public class IoTDB implements IDatabase {
   private static final Logger LOGGER = LoggerFactory.getLogger(IoTDB.class);
   private static final String ALREADY_KEYWORD = "already";
   private static final AtomicBoolean templateInit = new AtomicBoolean(false);
-  protected final String DELETE_SERIES_SQL;
   private final String ORDER_BY_TIME_DESC = " order by time desc ";
   protected SingleNodeJDBCConnection ioTDBConnection;
 
@@ -111,7 +113,6 @@ public class IoTDB implements IDatabase {
   public IoTDB(DBConfig dbConfig) {
     this.dbConfig = dbConfig;
     ROOT_SERIES_NAME = "root." + dbConfig.getDB_NAME();
-    DELETE_SERIES_SQL = "delete storage group root." + dbConfig.getDB_NAME() + ".*";
   }
 
   @Override
@@ -130,13 +131,36 @@ public class IoTDB implements IDatabase {
   }
 
   @Override
-  public void cleanup() {
+  public void cleanup() throws TsdbException {
     try (Statement statement = ioTDBConnection.getConnection().createStatement()) {
-      statement.execute(DELETE_SERIES_SQL);
-      LOGGER.info("Finish clean data!");
-    } catch (Exception e) {
-      LOGGER.warn("No Data to Clean!");
+      for (String sql : cleanupDatabaseStatements()) {
+        try {
+          statement.execute(sql);
+        } catch (SQLException e) {
+          if (!isMissingDatabase(e.getErrorCode())) {
+            throw e;
+          }
+        }
+      }
+    } catch (SQLException e) {
+      throw new TsdbException("Failed to clean up IoTDB benchmark databases", e);
     }
+  }
+
+  protected List<String> cleanupDatabaseStatements() {
+    String databaseRoot = "root." + quotePathNode(dbConfig.getDB_NAME());
+    return MetaDataSchema.getInstance().getAllGroups().stream()
+        .map(group -> "delete database " + databaseRoot + "." + quotePathNode(group))
+        .collect(Collectors.toList());
+  }
+
+  private String quotePathNode(String node) {
+    return "`" + node.replace("`", "``") + "`";
+  }
+
+  protected boolean isMissingDatabase(int code) {
+    return code == TSStatusCode.DATABASE_NOT_EXIST.getStatusCode()
+        || code == TSStatusCode.PATH_NOT_EXIST.getStatusCode();
   }
 
   @Override
@@ -837,30 +861,30 @@ public class IoTDB implements IDatabase {
       recordMap.put(record.getTimestamp(), record.getRecordDataValue());
     }
     int point = 0;
-    int line = 0;
-    try (Statement statement = ioTDBConnection.getConnection().createStatement()) {
-      ResultSet resultSet = statement.executeQuery(sql.toString());
+    boolean mismatch = false;
+    try (Statement statement = ioTDBConnection.getConnection().createStatement();
+        ResultSet resultSet = statement.executeQuery(sql.toString())) {
       while (resultSet.next()) {
-        long timeStamp = resultSet.getLong(1);
-        List<Object> values = recordMap.get(timeStamp);
+        List<Object> values = recordMap.remove(resultSet.getLong(1));
+        if (values == null || values.size() + 1 != resultSet.getMetaData().getColumnCount()) {
+          return new Status(
+              false, point, new TsdbException("Unexpected verification row"), sql.toString());
+        }
         for (int i = 0; i < values.size(); i++) {
           String value = resultSet.getString(i + 2);
-          String target = String.valueOf(values.get(i));
-          if (!value.equals(target)) {
-            LOGGER.error("Using SQL: " + sql + ",Expected:" + value + " but was: " + target);
-          } else {
+          if (Objects.equals(value, Objects.toString(values.get(i), null))) {
             point++;
+          } else {
+            mismatch = true;
           }
         }
-        line++;
       }
     } catch (Exception e) {
-      LOGGER.error("Query Error: " + sql);
-      return new Status(false, new TsdbException("Failed to query"), "Failed to query.");
+      return new Status(false, point, e, "Failed to execute verification query");
     }
-    if (recordMap.size() != line) {
-      LOGGER.error(
-          "Using SQL: " + sql + ",Expected line:" + recordMap.size() + " but was: " + line);
+    if (mismatch || !recordMap.isEmpty()) {
+      return new Status(
+          false, point, new TsdbException("Verification values or rows differ"), sql.toString());
     }
     return new Status(true, point);
   }

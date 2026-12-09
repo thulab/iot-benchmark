@@ -49,7 +49,7 @@ public class Config {
   // 初始化
   // 初始化：清理数据
   /** Whether to clear old data before test */
-  private boolean IS_DELETE_DATA = true;
+  private boolean IS_DELETE_DATA = false;
 
   /**
    * The time waiting for the init of database under test (unit: ms) it depends on whether delete of
@@ -583,14 +583,12 @@ public class Config {
   public void initInnerFunction() {
     FunctionXml xml = null;
     String configFolder = System.getProperty(Constants.BENCHMARK_CONF, "configuration/conf");
-    try {
-      InputStream input = Files.newInputStream(Paths.get(configFolder + "/function.xml"));
+    try (InputStream input = Files.newInputStream(Paths.get(configFolder, "function.xml"))) {
       JAXBContext context = JAXBContext.newInstance(FunctionXml.class, FunctionParam.class);
       Unmarshaller unmarshaller = context.createUnmarshaller();
       xml = (FunctionXml) unmarshaller.unmarshal(input);
     } catch (Exception e) {
-      LOGGER.error("Failed to init inner function from function.xml", e);
-      System.exit(0);
+      throw new IllegalArgumentException("Cannot read function.xml under " + configFolder, e);
     }
     List<FunctionParam> xmlFuctions = xml.getFunctions();
     for (FunctionParam param : xmlFuctions) {
@@ -658,16 +656,14 @@ public class Config {
           param = SQUARE_LIST.get(index);
         }
         if (param == null) {
-          System.err.println(
-              "There is a problem with the initialization function scale "
-                  + "in initSensorFunction()!");
-          System.exit(0);
+          throw new IllegalArgumentException(
+              "Cannot initialize a sensor function from the configured ratios");
         }
         SENSOR_FUNCTION.put(SENSORS.get(i).getName(), param);
       }
     } else {
-      System.err.println("function ration must >=0 and sum>0");
-      System.exit(0);
+      throw new IllegalArgumentException(
+          "Function ratios must be non-negative with a positive sum");
     }
   }
 
@@ -2273,9 +2269,7 @@ public class Config {
         "Extern Param", "ENABLE_IoTDB_RPC_COMPRESSION", this.ENABLE_IOTDB_RPC_COMPRESSION);
     configProperties.addProperty("Extern Param", "USE_SSL", this.USE_SSL);
     configProperties.addProperty("Extern Param", "TRUST_STORE_PATH", this.TRUST_STORE_PATH);
-    configProperties.addProperty("Extern Param", "TRUST_STORE_PWD", this.TRUST_STORE_PWD);
     configProperties.addProperty("Extern Param", "KEY_STORE_PATH", this.KEY_STORE_PATH);
-    configProperties.addProperty("Extern Param", "KEY_STORE_PWD", this.KEY_STORE_PWD);
     configProperties.addProperty("Extern Param", "SSL_PROTOCOL", this.SSL_PROTOCOL);
     configProperties.addProperty(
         "Extern Param", "WRITE_OPERATION_TIMEOUT_MS", this.WRITE_OPERATION_TIMEOUT_MS);

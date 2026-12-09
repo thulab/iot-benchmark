@@ -57,7 +57,8 @@ public class InfluxDB implements IDatabase {
 
   /** constructor. */
   public InfluxDB(DBConfig dbConfig) {
-    influxUrl = "http://" + dbConfig.getHOST().get(0) + ":" + dbConfig.getPORT().get(0);
+    String scheme = config.isUSE_SSL() ? "https" : "http";
+    influxUrl = scheme + "://" + dbConfig.getHOST().get(0) + ":" + dbConfig.getPORT().get(0);
     influxDbName = dbConfig.getDB_NAME();
   }
 
@@ -69,7 +70,8 @@ public class InfluxDB implements IDatabase {
               .connectTimeout(5, TimeUnit.MINUTES)
               .readTimeout(5, TimeUnit.MINUTES)
               .writeTimeout(5, TimeUnit.MINUTES)
-              .retryOnConnectionFailure(true);
+              .retryOnConnectionFailure(true)
+              .followSslRedirects(false);
       influxDbInstance = org.influxdb.InfluxDBFactory.connect(influxUrl, client);
     } catch (Exception e) {
       LOGGER.error("Initialize InfluxDB failed because ", e);
@@ -307,14 +309,17 @@ public class InfluxDB implements IDatabase {
     }
 
     QueryResult results = influxDbInstance.query(new Query(sql, influxDbName));
+    if (results.getError() != null) {
+      return new Status(false, 0, new Exception(results.getError()), sql);
+    }
     long cnt = 0;
     for (Result result : results.getResults()) {
+      if (result.getError() != null) {
+        return new Status(false, cnt, new Exception(result.getError()), sql);
+      }
       List<Series> series = result.getSeries();
       if (series == null) {
         continue;
-      }
-      if (result.getError() != null) {
-        return new Status(false, cnt, new Exception(result.getError()), sql);
       }
       for (Series serie : series) {
         List<List<Object>> values = serie.getValues();

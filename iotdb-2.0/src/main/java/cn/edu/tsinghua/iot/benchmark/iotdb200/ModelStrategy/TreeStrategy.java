@@ -72,8 +72,6 @@ public class TreeStrategy extends IoTDBModelStrategy {
 
   public TreeStrategy(DBConfig dbConfig) {
     super(dbConfig);
-    ROOT_SERIES_NAME = IoTDB.ROOT_SERIES_NAME;
-    queryBaseOffset = 0;
   }
 
   @Override
@@ -168,10 +166,10 @@ public class TreeStrategy extends IoTDBModelStrategy {
     // register database
     for (String databaseName : databaseNames) {
       try {
-        metaSession.setStorageGroup(ROOT_SERIES_NAME + "." + databaseName);
+        metaSession.setStorageGroup(rootSeriesName + "." + databaseName);
         if (config.isTEMPLATE()) {
           metaSession.setSchemaTemplate(
-              config.getTEMPLATE_NAME(), ROOT_SERIES_NAME + "." + databaseName);
+              config.getTEMPLATE_NAME(), rootSeriesName + "." + databaseName);
         }
       } catch (Exception e) {
         handleRegisterException(e);
@@ -183,7 +181,7 @@ public class TreeStrategy extends IoTDBModelStrategy {
     try {
       List<String> devicePaths =
           schemaList.stream()
-              .map(schema -> ROOT_SERIES_NAME + "." + schema.getDeviceSchema().getDevicePath())
+              .map(schema -> rootSeriesName + "." + schema.getDeviceSchema().getDevicePath())
               .collect(Collectors.toList());
       metaSession.createTimeseriesUsingSchemaTemplate(devicePaths);
     } catch (Throwable t) {
@@ -253,9 +251,9 @@ public class TreeStrategy extends IoTDBModelStrategy {
 
   @Override
   public void addFromClause(List<DeviceSchema> devices, StringBuilder builder) {
-    builder.append(" FROM ").append(IoTDBUtils.getDevicePath(devices.get(0), ROOT_SERIES_NAME));
+    builder.append(" FROM ").append(IoTDBUtils.getDevicePath(devices.get(0), rootSeriesName));
     for (int i = 1; i < devices.size(); i++) {
-      builder.append(", ").append(IoTDBUtils.getDevicePath(devices.get(i), ROOT_SERIES_NAME));
+      builder.append(", ").append(IoTDBUtils.getDevicePath(devices.get(i), rootSeriesName));
     }
   }
 
@@ -391,7 +389,7 @@ public class TreeStrategy extends IoTDBModelStrategy {
       for (Sensor sensor : deviceSchema.getSensors()) {
         builder
             .append(" AND ")
-            .append(IoTDBUtils.getDevicePath(deviceSchema, ROOT_SERIES_NAME))
+            .append(IoTDBUtils.getDevicePath(deviceSchema, rootSeriesName))
             .append(".")
             .append(sensor.getName())
             .append(" > ");
@@ -412,26 +410,26 @@ public class TreeStrategy extends IoTDBModelStrategy {
 
   @Override
   public int getQueryOffset() {
-    return queryBaseOffset;
+    return 0;
   }
 
   // TODO 用 count
   @Override
   public String getTotalLineNumberSql(DeviceSchema deviceSchema) {
-    return "select * from " + IoTDBUtils.getDevicePath(deviceSchema, ROOT_SERIES_NAME);
+    return "select * from " + IoTDBUtils.getDevicePath(deviceSchema, rootSeriesName);
   }
 
   @Override
   public String getMaxTimeStampSql(DeviceSchema deviceSchema) {
     return "select * from "
-        + IoTDBUtils.getDevicePath(deviceSchema, ROOT_SERIES_NAME)
+        + IoTDBUtils.getDevicePath(deviceSchema, rootSeriesName)
         + " order by time desc limit 1";
   }
 
   @Override
   public String getMinTimeStampSql(DeviceSchema deviceSchema) {
     return "select * from "
-        + IoTDBUtils.getDevicePath(deviceSchema, ROOT_SERIES_NAME)
+        + IoTDBUtils.getDevicePath(deviceSchema, rootSeriesName)
         + " order by time limit 1";
   }
 
@@ -450,7 +448,7 @@ public class TreeStrategy extends IoTDBModelStrategy {
 
   @Override
   public String getInsertTargetName(DeviceSchema schema) {
-    return IoTDBUtils.getDevicePath(schema, ROOT_SERIES_NAME);
+    return IoTDBUtils.getDevicePath(schema, rootSeriesName);
   }
 
   @Override
@@ -480,15 +478,16 @@ public class TreeStrategy extends IoTDBModelStrategy {
   }
 
   @Override
-  public void sessionCleanupImpl(SessionManager sessionManager) {
-    try {
-      sessionManager.executeNonQueryStatement(
-          "drop database root." + config.getDbConfig().getDB_NAME() + ".**");
-      sessionManager.executeNonQueryStatement("drop device template " + config.getTEMPLATE_NAME());
-    } catch (IoTDBConnectionException e) {
-      LOGGER.warn("Failed to connect to IoTDB:{}", e.getMessage());
-    } catch (StatementExecutionException e) {
-      LOGGER.warn("Failed to execute statement:{}", e.getMessage());
+  public void sessionCleanupImpl(SessionManager sessionManager)
+      throws IoTDBConnectionException, StatementExecutionException {
+    for (String sql : IoTDBUtils.getCleanupStatements(dbConfig, config, false)) {
+      try {
+        sessionManager.executeNonQueryStatement(sql);
+      } catch (StatementExecutionException e) {
+        if (!IoTDBUtils.isMissingCleanupTarget(e.getStatusCode())) {
+          throw e;
+        }
+      }
     }
   }
 

@@ -31,7 +31,7 @@ public class Constants {
   public static final String BENCHMARK_HOME = "BENCHMARK_HOME";
   public static final String BENCHMARK_CONF = "benchmark-conf";
 
-  public static final String MYSQL_DRIVENAME = "com.mysql.jdbc.Driver";
+  public static final String MYSQL_DRIVENAME = "com.mysql.cj.jdbc.Driver";
 
   /** Properties when generate data */
   public static final String SCHEMA_PATH = "schema.txt";

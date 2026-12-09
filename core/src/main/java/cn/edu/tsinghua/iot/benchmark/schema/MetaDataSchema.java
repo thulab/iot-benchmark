@@ -57,7 +57,8 @@ public abstract class MetaDataSchema {
   /** The init method of MetaDataSchema */
   protected MetaDataSchema() {
     if (!createMetaDataSchema()) {
-      System.exit(1);
+      throw new IllegalStateException(
+          "Cannot initialize benchmark metadata; see previous log messages");
     }
   }
 

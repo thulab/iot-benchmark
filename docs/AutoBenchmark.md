@@ -33,7 +33,7 @@ According to the current code:
 1. `benchmark.sh` only prints a banner and forwards all arguments to `bin/startup.sh`.
 2. `startup.sh` supports `-cf`, `-heapsize`, and `-maxheapsize`.
 3. If `-cf` is not provided, the default configuration directory is `${BENCHMARK_HOME}/conf`.
-4. `startup.sh` converts the provided config path to an absolute path and checks that it exists.
+4. Both launchers require a configuration directory that contains `config.properties`. The All-in-One distribution reads `DB_SWITCH` using Java properties syntax.
 5. The Java process is started with `-Dlogback.configurationFile=${benchmark_conf}/logback.xml`.
 6. The current script also forces `-Duser.timezone=GMT+8`.
 

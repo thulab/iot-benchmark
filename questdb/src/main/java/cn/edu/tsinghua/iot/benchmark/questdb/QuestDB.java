@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.exception.DBConnectException;
 import cn.edu.tsinghua.iot.benchmark.measurement.Status;
+import cn.edu.tsinghua.iot.benchmark.schema.MetaDataSchema;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import cn.edu.tsinghua.iot.benchmark.tsdb.IDatabase;
@@ -49,8 +50,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 
 public class QuestDB implements IDatabase {
 
@@ -101,22 +105,41 @@ public class QuestDB implements IDatabase {
    */
   @Override
   public void cleanup() throws TsdbException {
-    try {
-      Statement statement = connection.createStatement();
-      ResultSet resultSet = statement.executeQuery("SHOW TABLES");
-      while (resultSet.next()) {
-        String table = resultSet.getString(1);
-        if (table.startsWith(dbConfig.getDB_NAME())) {
-          statement.addBatch(DROP_TABLE + table + ";");
+    Set<String> targetTables = new HashSet<>();
+    MetaDataSchema metadata = MetaDataSchema.getInstance();
+    for (int clientId = 0; clientId < config.getSCHEMA_CLIENT_NUMBER(); clientId++) {
+      List<DeviceSchema> devices = metadata.getDeviceSchemaBySchemaClientId(clientId);
+      if (devices != null) {
+        for (DeviceSchema device : devices) {
+          targetTables.add(tableName(device));
         }
       }
-      statement.executeBatch();
-      statement.close();
+    }
+    try (Statement statement = connection.createStatement()) {
+      List<String> existingTargets = new ArrayList<>();
+      try (ResultSet resultSet = statement.executeQuery("SHOW TABLES")) {
+        while (resultSet.next()) {
+          String table = resultSet.getString(1);
+          if (targetTables.contains(table)) {
+            existingTargets.add(table);
+          }
+        }
+      }
+      for (String table : existingTargets) {
+        statement.addBatch(DROP_TABLE + statement.enquoteIdentifier(table, true));
+      }
+      if (!existingTargets.isEmpty()) {
+        statement.executeBatch();
+      }
       LOGGER.info("Clean up!");
     } catch (SQLException e) {
       LOGGER.error("Failed to cleanup!");
       throw new TsdbException("Failed to cleanup!", e);
     }
+  }
+
+  private String tableName(DeviceSchema device) {
+    return dbConfig.getDB_NAME() + "_" + device.getGroup() + "_" + device.getDevice();
   }
 
   /** Close the DB instance connections. Called once per DB instance. */
@@ -148,11 +171,7 @@ public class QuestDB implements IDatabase {
         for (DeviceSchema deviceSchema : schemaList) {
           StringBuffer create = new StringBuffer(CREATE_TABLE);
           // 添加表名
-          create.append(dbConfig.getDB_NAME());
-          create.append("_");
-          create.append(deviceSchema.getGroup());
-          create.append("_");
-          create.append(deviceSchema.getDevice());
+          create.append(tableName(deviceSchema));
           // 添加时间戳
           create.append("( ts TIMESTAMP, ");
           // 添加传感器

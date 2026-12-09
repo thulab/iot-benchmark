@@ -28,6 +28,7 @@ import cn.edu.tsinghua.iot.benchmark.entity.enums.ColumnCategory;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.exception.DBConnectException;
 import cn.edu.tsinghua.iot.benchmark.measurement.Status;
+import cn.edu.tsinghua.iot.benchmark.schema.MetaDataSchema;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import cn.edu.tsinghua.iot.benchmark.tsdb.IDatabase;
@@ -74,7 +75,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
@@ -96,15 +96,9 @@ public class DolphinDB implements IDatabase {
   /** Guard so only one schema client creates the databases+tables. */
   private static final AtomicBoolean schemaInited = new AtomicBoolean(false);
 
-  /** Guard so only one client drops the databases in cleanup. */
-  private static final AtomicBoolean cleanupDone = new AtomicBoolean(false);
-
   /** Schema clients wait on this so all of them return after schema is fully created. */
   private static final CyclicBarrier schemaBarrier =
       new CyclicBarrier(config.getSCHEMA_CLIENT_NUMBER());
-
-  /** All DFS database paths created during registerSchema, used in cleanup. */
-  private static final Set<String> createdDbPaths = ConcurrentHashMap.newKeySet();
 
   private final DBConfig dbConfig;
   private final String timeColumn = config.getTABLE_TIME_COLUMN();
@@ -200,10 +194,8 @@ public class DolphinDB implements IDatabase {
 
   @Override
   public void cleanup() throws TsdbException {
-    if (!cleanupDone.compareAndSet(false, true)) {
-      return; // another client already dropped the databases
-    }
-    for (String dbPath : createdDbPaths) {
+    for (String group : MetaDataSchema.getInstance().getAllGroups()) {
+      String dbPath = databasePath(group);
       String script = "if(existsDatabase(\"" + dbPath + "\")) { dropDatabase(\"" + dbPath + "\") }";
       try {
         LOGGER.info("Cleanup: {}", script);
@@ -248,12 +240,7 @@ public class DolphinDB implements IDatabase {
     String endDate = epochMsToDateLiteral(endMs);
 
     for (Map.Entry<String, Set<String>> entry : groupToTables.entrySet()) {
-      String dbPath = "dfs://" + dbConfig.getDB_NAME() + "_" + entry.getKey();
-      createdDbPaths.add(dbPath);
-
-      // Drop pre-existing database so reruns are idempotent.
-      conn.run("if(existsDatabase(\"" + dbPath + "\")) { dropDatabase(\"" + dbPath + "\") }");
-
+      String dbPath = databasePath(entry.getKey());
       String createDbSql =
           "create database \""
               + dbPath
@@ -265,14 +252,25 @@ public class DolphinDB implements IDatabase {
               + config.getDOLPHINDB_DEVICE_HASH_BUCKETS()
               + "]), engine='TSDB', atomic='CHUNK'";
       LOGGER.info("Create DB: {}", createDbSql);
-      conn.run(createDbSql);
+      conn.run("if(!existsDatabase(\"" + dbPath + "\")) {" + createDbSql + "\n}");
 
       for (String tableName : entry.getValue()) {
         String createTableSql = buildCreateTableSql(dbPath, tableName);
         LOGGER.info("Create Table: {}", createTableSql);
-        conn.run(createTableSql);
+        conn.run(
+            "if(!existsTable(\""
+                + dbPath
+                + "\", \""
+                + tableName
+                + "\")) {"
+                + createTableSql
+                + "\n}");
       }
     }
+  }
+
+  private String databasePath(String group) {
+    return "dfs://" + dbConfig.getDB_NAME() + "_" + group;
   }
 
   private String buildCreateTableSql(String dbPath, String tableName) {

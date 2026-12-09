@@ -19,8 +19,12 @@
 
 package cn.edu.tsinghua.iot.benchmark.iotdb200.utils;
 
+import org.apache.iotdb.rpc.TSStatusCode;
+
+import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
+import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import org.apache.tsfile.enums.TSDataType;
 
 import java.util.ArrayList;
@@ -28,6 +32,42 @@ import java.util.List;
 import java.util.Map;
 
 public class IoTDBUtils {
+
+  public static List<String> getCleanupStatements(DBConfig dbConfig, Config config, boolean table) {
+    String databaseName = validateCleanupIdentifier(dbConfig.getDB_NAME());
+    List<String> statements = new ArrayList<>();
+    List<String> treeDatabases = new ArrayList<>();
+    for (int group = 0; group < config.getGROUP_NUMBER(); group++) {
+      String groupName = validateCleanupIdentifier(config.getGROUP_NAME_PREFIX() + group);
+      if (table) {
+        statements.add("drop database if exists " + databaseName + "_" + groupName);
+      } else {
+        treeDatabases.add("root." + databaseName + "." + groupName);
+      }
+    }
+    if (!treeDatabases.isEmpty()) {
+      statements.add("drop database " + String.join(", ", treeDatabases));
+    }
+    if (!table && config.isTEMPLATE()) {
+      statements.add(
+          "drop device template " + validateCleanupIdentifier(config.getTEMPLATE_NAME()));
+    }
+    return statements;
+  }
+
+  private static String validateCleanupIdentifier(String identifier) {
+    if (!identifier.matches("[\\p{L}\\p{N}_]+")) {
+      throw new IllegalArgumentException(
+          "IoTDB cleanup requires simple database, group, and template names");
+    }
+    return identifier;
+  }
+
+  public static boolean isMissingCleanupTarget(int statusCode) {
+    return statusCode == TSStatusCode.PATH_NOT_EXIST.getStatusCode()
+        || statusCode == TSStatusCode.DATABASE_NOT_EXIST.getStatusCode()
+        || statusCode == TSStatusCode.UNDEFINED_TEMPLATE.getStatusCode();
+  }
 
   public IoTDBUtils() {}
 

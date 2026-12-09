@@ -1,47 +1,54 @@
 package cn.edu.tsinghua.iot.benchmark.iotdb130;
 
 import cn.edu.tsinghua.iot.benchmark.client.operation.Operation;
-import cn.edu.tsinghua.iot.benchmark.conf.Config;
-import cn.edu.tsinghua.iot.benchmark.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
-import cn.edu.tsinghua.iot.benchmark.exception.DBConnectException;
 import cn.edu.tsinghua.iot.benchmark.measurement.Status;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import cn.edu.tsinghua.iot.benchmark.tsdb.TsdbException;
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 public class IoTDBRestAPI extends IoTDB {
-  private static final Logger LOGGER = LoggerFactory.getLogger(IoTDBRestAPI.class);
-  private final OkHttpClient client = new OkHttpClient();
-  private final String baseURL;
-  protected final String ROOT_SERIES_NAME;
-  protected static final Config config = ConfigDescriptor.getInstance().getConfig();
+  private static final Gson GSON = new Gson();
+  private final OkHttpClient client;
+  private final HttpUrl baseUrl;
 
   public IoTDBRestAPI(DBConfig dbConfig) {
     super(dbConfig);
-    String host = dbConfig.getHOST().get(0);
-    baseURL = String.format("http://%s:18080", host);
-    ROOT_SERIES_NAME = "root";
+    baseUrl =
+        new HttpUrl.Builder()
+            .scheme(config.isUSE_SSL() ? "https" : "http")
+            .host(dbConfig.getHOST().get(0))
+            .port(config.getREST_PORT())
+            .build();
+    client =
+        new OkHttpClient.Builder()
+            .followSslRedirects(false)
+            .connectTimeout(config.getWRITE_OPERATION_TIMEOUT_MS(), TimeUnit.MILLISECONDS)
+            .readTimeout(config.getREAD_OPERATION_TIMEOUT_MS(), TimeUnit.MILLISECONDS)
+            .writeTimeout(config.getWRITE_OPERATION_TIMEOUT_MS(), TimeUnit.MILLISECONDS)
+            .build();
   }
 
   private Request constructRequest(String api, String json) {
     RequestBody jsonBody = RequestBody.create(MediaType.parse("application/json"), json);
     return new Request.Builder()
-        .url(String.format("%s%s", baseURL, api))
+        .url(baseUrl.newBuilder().encodedPath(api).build())
         .header("Authorization", config.getREST_AUTHORIZATION())
         .post(jsonBody)
         .build();
@@ -51,39 +58,42 @@ public class IoTDBRestAPI extends IoTDB {
   public void init() throws TsdbException {}
 
   @Override
-  public void cleanup() {
-    String json = "{\"sql\":\"delete database root.**\"}";
-    Request request = constructRequest("/rest/v2/nonQuery", json);
-    try {
-      Response response = client.newCall(request).execute();
-      response.close();
-      LOGGER.info("Finish clean data!");
-    } catch (Exception e) {
-      LOGGER.warn("No Data to Clean!");
+  public void cleanup() throws TsdbException {
+    for (String sql : cleanupDatabaseStatements()) {
+      try {
+        int code = readStatusCode("/rest/v2/nonQuery", sqlPayload(sql));
+        if (code != 200 && !isMissingDatabase(code)) {
+          throw new IOException("IoTDB returned status " + code);
+        }
+      } catch (IOException | RuntimeException e) {
+        throw new TsdbException("Failed to clean up IoTDB benchmark databases", e);
+      }
     }
   }
 
   @Override
-  public void close() throws TsdbException {}
+  public void close() {
+    client.connectionPool().evictAll();
+    client.dispatcher().executorService().shutdown();
+  }
 
   @Override
-  public Status insertOneBatch(IBatch batch) throws DBConnectException {
-    String json = generatePayload(batch);
-    Request request = constructRequest("/rest/v2/insertTablet", json);
+  public Status insertOneBatch(IBatch batch) {
     try {
-      Response response = client.newCall(request).execute();
-      response.close();
+      int code = readStatusCode("/rest/v2/insertTablet", generatePayload(batch));
+      if (code != 200) {
+        throw new IOException("IoTDB returned status " + code);
+      }
       return new Status(true);
-    } catch (IOException e) {
-      LOGGER.warn("Insert failed!");
-      return new Status(false);
+    } catch (IOException | RuntimeException e) {
+      return new Status(false, e, "IoTDB REST insert failed");
     }
   }
 
   private String generatePayload(IBatch batch) {
     DeviceSchema schema = batch.getDeviceSchema();
     IoTDBRestPayload payload = new IoTDBRestPayload();
-    payload.device = String.format("root.%s", schema.getDevicePath());
+    payload.device = getDevicePath(schema);
     payload.is_aligned = config.isIS_SENSOR_TS_ALIGNMENT();
 
     List<String> measurements = new ArrayList<>();
@@ -110,7 +120,7 @@ public class IoTDBRestAPI extends IoTDB {
     payload.timestamps = timestamps;
     payload.values = values;
 
-    return new Gson().toJson(payload);
+    return GSON.toJson(payload);
   }
 
   @Override
@@ -119,22 +129,50 @@ public class IoTDBRestAPI extends IoTDB {
   }
 
   private Status executeQueryAndGetStatus(String sql) {
-    String json = String.format("{\"sql\":\"%s\"}", sql);
-    Request request = constructRequest("/rest/v2/query", json);
     try {
-      Response response = client.newCall(request).execute();
-      String body = response.body().string();
-      IoTDBRestQueryResult queryResult = new Gson().fromJson(body, IoTDBRestQueryResult.class);
-      response.close();
-      if (queryResult.timestamps == null && response.code() == 200) {
-        // The aggregate query has no timestamps and only one result
-        return new Status(true);
-      } else {
-        return new Status(true, queryResult.timestamps.size());
+      JsonObject body = execute("/rest/v2/query", sqlPayload(sql));
+      if (body.has("code") && body.get("code").getAsInt() != 200) {
+        throw new IOException("IoTDB returned status " + body.get("code").getAsInt());
       }
-    } catch (IOException e) {
-      LOGGER.warn("Execute Query Failed!");
-      return new Status(false);
+      IoTDBRestQueryResult result = GSON.fromJson(body, IoTDBRestQueryResult.class);
+      if (result.values == null) {
+        throw new IOException("IoTDB REST query did not return values");
+      }
+      long rows =
+          result.timestamps == null
+              ? (result.values.isEmpty() ? 0 : result.values.get(0).size())
+              : result.timestamps.size();
+      return new Status(true, rows);
+    } catch (IOException | RuntimeException e) {
+      return new Status(false, e, "IoTDB REST query failed");
+    }
+  }
+
+  private String sqlPayload(String sql) {
+    return GSON.toJson(Collections.singletonMap("sql", sql));
+  }
+
+  private int readStatusCode(String path, String json) throws IOException {
+    JsonObject body = execute(path, json);
+    if (!body.has("code")) {
+      throw new IOException("IoTDB REST response does not contain a status code");
+    }
+    return body.get("code").getAsInt();
+  }
+
+  private JsonObject execute(String path, String json) throws IOException {
+    try (Response response = client.newCall(constructRequest(path, json)).execute()) {
+      if (!response.isSuccessful()) {
+        throw new IOException("IoTDB REST returned HTTP " + response.code());
+      }
+      JsonObject body =
+          response.body() == null
+              ? null
+              : GSON.fromJson(response.body().charStream(), JsonObject.class);
+      if (body == null) {
+        throw new IOException("IoTDB REST response is empty");
+      }
+      return body;
     }
   }
 }

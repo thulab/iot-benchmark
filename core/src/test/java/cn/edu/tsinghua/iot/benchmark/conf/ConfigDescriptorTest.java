@@ -156,11 +156,11 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
   }
 
   @Test
-  public void testNullRatioRejectedInVerificationModes() {
+  public void testNullRatioAcceptedForWritingButRejectedForVerificationQueries() {
     setUpValidNullRatioContext();
     config.setBENCHMARK_WORK_MODE(BenchmarkMode.VERIFICATION_WRITE);
-    assertFalse(
-        "NULL_RATIO must be rejected in verificationWriteMode",
+    assertTrue(
+        "NULL_RATIO is supported for replay by the configured adapter",
         ConfigDescriptor.getInstance().checkConfig());
     config.setBENCHMARK_WORK_MODE(BenchmarkMode.VERIFICATION_QUERY);
     assertFalse(
@@ -258,8 +258,7 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
     Path confDir = Files.createTempDirectory("null-ratio-conf");
     Path configFile = confDir.resolve("config.properties");
     Files.write(configFile, "NULL_RATIO=0.9\n".getBytes(StandardCharsets.UTF_8));
-    // Config.initInnerFunction() reads function.xml from the same directory and calls
-    // System.exit(0) when it is missing, so the temp conf dir needs the real file copied in.
+    // Config.initInnerFunction() requires function.xml alongside config.properties.
     Path functionFile = confDir.resolve("function.xml");
     Files.copy(
         Paths.get(System.getProperty(Constants.BENCHMARK_CONF), "function.xml"), functionFile);
@@ -288,5 +287,33 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
       Files.deleteIfExists(configFile);
       Files.deleteIfExists(confDir);
     }
+  }
+
+  @Test
+  public void operationWeightsAreValidatedBeforeStartingBenchmark() {
+    String original = config.getOPERATION_PROPORTION();
+    try {
+      int count = config.getOPERATION_PROPORTION_LEN();
+      for (String value : new String[] {"1" + ":0".repeat(count), "1:", "NaN", "0", "1:-1"}) {
+        config.setOPERATION_PROPORTION(value);
+        assertFalse(ConfigDescriptor.getInstance().checkConfig());
+      }
+      config.setOPERATION_PROPORTION("1");
+      assertTrue(ConfigDescriptor.getInstance().checkConfig());
+      assertEquals(count, config.getOPERATION_PROPORTION().split(":").length);
+    } finally {
+      config.setOPERATION_PROPORTION(original);
+    }
+  }
+
+  @Test
+  public void exportedConfigurationOmitsTlsPasswords() {
+    Config local = new Config();
+    local.setTRUST_STORE_PWD("test-trust-password");
+    local.setKEY_STORE_PWD("test-key-password");
+    String exported = local.getAllConfigProperties().toString();
+    assertFalse(exported.contains(local.getTRUST_STORE_PWD()));
+    assertFalse(exported.contains(local.getKEY_STORE_PWD()));
+    assertFalse(local.isIS_DELETE_DATA());
   }
 }

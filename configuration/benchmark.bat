@@ -18,121 +18,64 @@
 @REM
 
 @echo off
-echo ````````````````````````
-echo Starting iot-benchmark
-echo ````````````````````````
+setlocal
+if not defined BENCHMARK_HOME set "BENCHMARK_HOME=%~dp0."
+if not defined MAIN_CLASS set "MAIN_CLASS=cn.edu.tsinghua.iot.benchmark.App"
+set "BENCHMARK_CONF=%BENCHMARK_HOME%\conf"
+set "JAVA=java.exe"
+if defined JAVA_HOME set "JAVA=%JAVA_HOME%\bin\java.exe"
+set "JVM_HEAP_MIN="
+set "JVM_HEAP_MAX="
 
+:args
+if "%~1"=="" goto startup
+if /i "%~1"=="-h" goto help
+if /i "%~1"=="--help" goto help
+if /i "%~1"=="-cf" goto config
+if /i "%~1"=="-heapsize" goto heap_min
+if /i "%~1"=="-maxheapsize" goto heap_max
+echo Unknown argument: "%~1" 1>&2
+exit /b 1
 
-set PATH="%JAVA_HOME%\bin\";%PATH%
-set "FULL_VERSION="
-set "MAJOR_VERSION="
-set "MINOR_VERSION="
+:config
+if "%~2"=="" goto missing
+set "BENCHMARK_CONF=%~f2"
+goto next
 
+:heap_min
+if "%~2"=="" goto missing
+set "JVM_HEAP_MIN=-Xms%~2"
+goto next
 
-for /f tokens^=2-5^ delims^=.-_+^" %%j in ('java -fullversion 2^>^&1') do (
-	set "FULL_VERSION=%%j-%%k-%%l-%%m"
-	IF "%%j" == "1" (
-	    set "MAJOR_VERSION=%%k"
-	    set "MINOR_VERSION=%%l"
-	) else (
-	    set "MAJOR_VERSION=%%j"
-	    set "MINOR_VERSION=%%k"
-	)
+:heap_max
+if "%~2"=="" goto missing
+set "JVM_HEAP_MAX=-Xmx%~2"
+goto next
+
+:next
+shift
+shift
+goto args
+
+:startup
+if not exist "%BENCHMARK_CONF%\config.properties" (
+  echo Configuration file not found: "%BENCHMARK_CONF%\config.properties" 1>&2
+  exit /b 1
 )
+set "CLASSPATH=%BENCHMARK_HOME%\lib\*;%BENCHMARK_CONF%"
+if not exist "%BENCHMARK_HOME%\lib\core\" goto launch
+set "CLASSPATH="
+for /f "usebackq delims=" %%C in (`^""%JAVA%" -cp "%BENCHMARK_HOME%\lib\core\*" cn.edu.tsinghua.iot.benchmark.DistributionClasspath "%BENCHMARK_CONF%" "%BENCHMARK_HOME%\lib"^"`) do set "CLASSPATH=%%C"
+if not defined CLASSPATH exit /b 1
 
-set JAVA_VERSION=%MAJOR_VERSION%
+:launch
+"%JAVA%" -ea -Duser.timezone=GMT+8 "-Dlogback.configurationFile=%BENCHMARK_CONF%\logback.xml" -Dfile.encoding=UTF-8 %JVM_HEAP_MIN% %JVM_HEAP_MAX% -cp "%CLASSPATH%" %MAIN_CLASS% -cf "%BENCHMARK_CONF%"
+exit /b %ERRORLEVEL%
 
-@REM we do not check jdk that version less than 1.6 because they are too stale...
-IF "%JAVA_VERSION%" == "6" (
-		echo IoTDB only supports jdk >= 8, please check your java version.
-		goto finally
-)
-IF "%JAVA_VERSION%" == "7" (
-		echo IoTDB only supports jdk >= 8, please check your java version.
-		goto finally
-)
+:missing
+echo "%~1" requires a value. 1>&2
+exit /b 1
 
-if "%OS%" == "Windows_NT" setlocal
-
-if NOT DEFINED BENCHMARK_HOME set BENCHMARK_HOME=%~dp0
-set BENCHMARK_CONF=%BENCHMARK_HOME%\conf
-set BENCHMARK_LOGS=%BENCHMARK_HOME%\logs
-
-if NOT DEFINED MAIN_CLASS set MAIN_CLASS=cn.edu.tsinghua.iot.benchmark.App
-if NOT DEFINED JAVA_HOME goto :err
-
-@REM -----------------------------------------------------------------------------
-@REM JVM Opts we'll use in legacy run or installation
-set JAVA_OPTS=-ea^
- -Dlogback.configurationFile="%BENCHMARK_CONF%\logback.xml"^
- -Dsun.jnu.encoding=UTF-8^
- -Dfile.encoding=UTF-8
-
-@REM ***** CLASSPATH library setting *****
-@REM Ensure that any user defined CLASSPATH variables are not used on startup
-@REM all-in-one 布局（存在 lib\core 目录）时：先加载 DB_SWITCH 对应的专属目录
-@REM lib\<db>，再加载 lib\core；旧布局（lib 直接放 jar）保持原行为。
-set CLASSPATH=
-set DB_LIB_DIR=
-if exist "%BENCHMARK_HOME%\lib\core\" (
-  for /f "tokens=1,* delims==" %%a in ('findstr /b /c:"DB_SWITCH=" "%BENCHMARK_CONF%\config.properties" 2^>nul') do set "DB_SWITCH=%%b"
-  if not defined DB_SWITCH for /f "tokens=1,* delims==" %%a in ('findstr /b /c:"# DB_SWITCH=" "%BENCHMARK_CONF%\config.properties" 2^>nul') do set "DB_SWITCH=%%b"
-  if not defined DB_SWITCH for /f "tokens=1,* delims==" %%a in ('findstr /b /c:"#DB_SWITCH=" "%BENCHMARK_CONF%\config.properties" 2^>nul') do set "DB_SWITCH=%%b"
-  if defined DB_SWITCH set "DB_SWITCH=%DB_SWITCH: =%"
-  if defined DB_SWITCH call :select_db_lib
-  if defined DB_LIB_DIR if exist "%BENCHMARK_HOME%\lib\%DB_LIB_DIR%\" (
-    for %%f in ("%BENCHMARK_HOME%\lib\%DB_LIB_DIR%\*.jar") do call :append "%%~f"
-  )
-  for %%f in ("%BENCHMARK_HOME%\lib\core\*.jar") do call :append "%%~f"
-  @REM conf 也放入 classpath：SLF4J 选中 reload4j（log4j 1.2）binding 的模块
-  @REM （如 iotdb-2.0/1.3）依赖 classpath 上的 log4j.properties，否则 LOGGER 输出被吞。
-  call :append "%BENCHMARK_HOME%\conf"
-) else (
-  set CLASSPATH="%BENCHMARK_HOME%\lib\*"
-)
-goto okClasspath
-
-:select_db_lib
-echo.%DB_SWITCH%|findstr /b /c:"IoTDB-200-" >nul && set "DB_LIB_DIR=iotdb-2.0" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"IoTDB-130-" >nul && set "DB_LIB_DIR=iotdb-1.3" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"InfluxDB-2" >nul && set "DB_LIB_DIR=influxdb-2.0" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"InfluxDB" >nul && set "DB_LIB_DIR=influxdb" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"OpenTSDB" >nul && set "DB_LIB_DIR=opentsdb" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"CnosDB" >nul && set "DB_LIB_DIR=cnosdb" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"KairosDB" >nul && set "DB_LIB_DIR=kairosdb" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"TimescaleDB-cluster" >nul && set "DB_LIB_DIR=timescaledb-cluster" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"TimescaleDB" >nul && set "DB_LIB_DIR=timescaledb" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"TDengine-3" >nul && set "DB_LIB_DIR=tdengine-3.0" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"TDengine" >nul && set "DB_LIB_DIR=tdengine" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"QuestDB" >nul && set "DB_LIB_DIR=questdb" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"MsSqlServer" >nul && set "DB_LIB_DIR=mssqlserver" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"VictoriaMetrics" >nul && set "DB_LIB_DIR=victoriametrics" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"DolphinDB-3" >nul && set "DB_LIB_DIR=dolphindb-3.0" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"DolphinDB-2" >nul && set "DB_LIB_DIR=dolphindb-2.0" && goto :eof
-echo.%DB_SWITCH%|findstr /b /c:"SQLite" >nul && set "DB_LIB_DIR=sqlite" && goto :eof
-goto :eof
-
-:append
-set CLASSPATH=%CLASSPATH%;%~1
-
-goto :eof
-
-@REM -----------------------------------------------------------------------------
-:okClasspath
-
-rem echo CLASSPATH: %CLASSPATH%
-
-"%JAVA_HOME%\bin\java" %JAVA_OPTS% -cp "%CLASSPATH%" %MAIN_CLASS% -cf %BENCHMARK_HOME%/conf
-goto finally
-
-:err
-echo JAVA_HOME environment variable must be set!
-pause
-
-
-@REM -----------------------------------------------------------------------------
-:finally
-
-pause
-
-ENDLOCAL
+:help
+echo Usage: benchmark.bat [-cf configuration_directory] [-heapsize HEAP_SIZE] [-maxheapsize MAX_HEAP_SIZE]
+exit /b 0

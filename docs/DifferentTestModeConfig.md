@@ -506,7 +506,7 @@ BIG_BATCH_SIZE=100
 ```
 
 > Note:
-> The `FILE_PATH` folder should be an empty folder. If it is not empty, an error will be reported and the generated data set will be stored in this folder.
+> Choose a new or empty directory for `FILE_PATH`. The generator stops if the directory already contains files.
 
 ## 6.1. Start Benchmark
 
