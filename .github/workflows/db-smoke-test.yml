@@ -7,8 +7,11 @@ on:
     branches: [master]
     paths:
       - "core/**"
-      - "*/src/main/java/**"
-      - "*/src/main/resources/**"
+      - "*/src/main/**"
+      - "*/src/assembly/**"
+      - ".mvn/**"
+      - "mvnw"
+      - "mvnw.cmd"
       - "*/pom.xml"
       - "pom.xml"
       - "configuration/**"
@@ -23,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -71,6 +74,16 @@ jobs:
             image: influxdb:1.12.4
             docker_args: -p 18086:8086
             wait_port: 18086
+            # 端口由 docker-proxy 先接受，/ping 204 才说明实例能应答。
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if curl -fsS http://127.0.0.1:18086/ping >/dev/null 2>&1; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "InfluxDB 1.x 未就绪" >&2
+              exit 1
             conf: |
               DB_SWITCH=InfluxDB
               HOST=127.0.0.1
@@ -79,6 +92,8 @@ jobs:
 
           - name: influxdb-2.0
             module: influxdb-2.0
+            # 模块没有实现按时间倒序的分组查询，冒烟里豁免（其余操作仍必须全绿）。
+            allow_fail_ops: GROUP_BY_DESC
             image: influxdb:2.10.3
             docker_args: >-
               -p 18087:8086
@@ -114,6 +129,15 @@ jobs:
             image: cnosdb/cnosdb:community-2026-12-09
             docker_args: -p 18902:8902
             wait_port: 18902
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if curl -fsS http://127.0.0.1:18902/api/v1/ping >/dev/null 2>&1; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "CnosDB 未就绪" >&2
+              exit 1
             conf: |
               DB_SWITCH=CnosDB
               HOST=127.0.0.1
@@ -190,6 +214,8 @@ jobs:
 
           - name: questdb
             module: questdb
+            # QuestDB 不支持 ORDER BY ... DESC 的分组时间聚合，豁免这一项。
+            allow_fail_ops: GROUP_BY_DESC
             image: questdb/questdb:10.2.0
             docker_args: -p 18812:8812 -p 18900:9000
             wait_port: 18812
@@ -240,6 +266,16 @@ jobs:
             image: victoriametrics/victoria-metrics:v1.158.0
             docker_args: -p 18428:8428
             wait_port: 18428
+            # /health 返回 OK 才说明 vminsert/vmselect 已经起来。
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if curl -fsS http://127.0.0.1:18428/health 2>/dev/null | grep -q OK; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "VictoriaMetrics 未就绪" >&2
+              exit 1
             conf: |
               DB_SWITCH=VictoriaMetrics
               HOST=127.0.0.1
@@ -248,6 +284,8 @@ jobs:
 
           - name: mssqlserver
             module: mssqlserver
+            # 模块没有实现按时间倒序的分组查询，冒烟里豁免。
+            allow_fail_ops: GROUP_BY_DESC
             image: mcr.microsoft.com/mssql/server:2025-CU9-ubuntu-22.04
             docker_args: >-
               -p 11433:1433
@@ -285,6 +323,8 @@ jobs:
               -m 8g
               --hostname iot-benchmark-dolphindb
             wait_port: 18849
+            # 8848 是 HTTP API 端口，实例初始化完成前就会监听，没有便宜的应用层探针，
+            # 用固定等待兜底；连不上时压测会直接失败，不会假通过。
             settle_seconds: 45
             conf: |
               DB_SWITCH=DolphinDB-3-MTW
@@ -349,6 +389,7 @@ jobs:
           READY_LOG: ${{ matrix.ready_log }}
           SETUP_CMD: ${{ matrix.setup_cmd }}
           SETTLE_SECONDS: ${{ matrix.settle_seconds }}
+          ALLOW_FAIL_OPS: ${{ matrix.allow_fail_ops }}
           SMOKE_CONF: ${{ matrix.conf }}
         run: bash .github/scripts/benchmark-smoke.sh
 

@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 #
-# 对单个数据库模块跑一轮 iot-benchmark 冒烟：起库 -> 压测 -> 校验结果矩阵。
+# 对单个数据库模块跑一段 iot-benchmark 冒烟：起库 -> 纯写一轮 -> 混合读写一轮 -> 校验结果矩阵。
 #
 # 入参全部走环境变量，由 .github/workflows/db-smoke-test.yml 的 matrix 提供：
-#   MODULE         Maven 模块目录名（如 iotdb-2.0）
-#   IMAGE          被测库镜像，空表示嵌入式库（SQLite）不需要起容器
-#   DOCKER_ARGS    docker run 的额外参数（端口映射、环境变量、资源限制）
-#   WAIT_PORT      等待容器端口可连的端口，空则跳过等待
-#   READY_LOG      容器日志里出现即视为就绪的字符串（端口先于服务就绪的库用），可空
-#   SETUP_CMD      起库后、压测前执行的命令（如预建库），可空
-#   SETTLE_SECONDS 等端口/就绪后额外等待的秒数（就绪不可观测的库用），默认 0
-#   SMOKE_CONF     追加到 config.properties 的多行配置
+#   MODULE          Maven 模块目录名（如 iotdb-2.0）
+#   IMAGE           被测库镜像，空表示嵌入式库（SQLite）不需要起容器
+#   DOCKER_ARGS     docker run 的额外参数（端口映射、环境变量、资源限制）
+#   WAIT_PORT       等待容器端口可连的端口，空则跳过等待
+#   READY_LOG       容器日志里出现即视为就绪的字符串（端口先于服务就绪的库用），可空
+#   SETUP_CMD       起库后、压测前执行的命令（应用层就绪探测、预建库），可空
+#   SETTLE_SECONDS  等端口/就绪后额外等待的秒数（就绪不可观测的库用），默认 0
+#   ALLOW_FAIL_OPS  该库已知不支持、允许失败的操作名，空格分隔，默认空
+#   SMOKE_CONF      追加到 config.properties 的多行配置
 #
 # 退出码 0 表示冒烟通过；任何一项断言失败都返回 1，并把压测日志尾部打到 stdout。
+#
+# 为什么分两轮：操作是按权重随机抽的（见 OperationController），单轮 24 次抽样里
+# INGESTION 有百分之十几的概率一次都不出现，那样就没写到数据、查询也查不到东西。
+# 第一轮把比例设成纯写，保证一定写入；第二轮再按 12 项等权跑，覆盖各类查询。
 
 set -euo pipefail
 
@@ -23,27 +28,33 @@ WAIT_PORT="${WAIT_PORT:-}"
 READY_LOG="${READY_LOG:-}"
 SETUP_CMD="${SETUP_CMD:-}"
 SETTLE_SECONDS="${SETTLE_SECONDS:-0}"
+ALLOW_FAIL_OPS="${ALLOW_FAIL_OPS:-}"
 SMOKE_CONF="${SMOKE_CONF:?SMOKE_CONF 必须设置}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK_DIR="$(mktemp -d)"
 CONTAINER="iot-benchmark-smoke-${MODULE//[^a-zA-Z0-9]/_}"
 STARTED_CONTAINER=0
+DIST_DIR=""
 export CONTAINER
 
 log() { echo "[smoke] $*"; }
 
 dump_logs() {
-  if [ -f "${WORK_DIR}/benchmark.log" ]; then
+  if [ -n "${DIST_DIR}" ]; then
     for f in "${DIST_DIR}"/logs/log_error.log "${DIST_DIR}"/logs/log_warn.log; do
       if [ -f "${f}" ]; then
         log "===== ${f#"${DIST_DIR}"/} (tail 80) ====="
         tail -80 "${f}"
       fi
     done
-    log "===== benchmark.log (tail 120) ====="
-    tail -n 120 "${WORK_DIR}/benchmark.log" || true
   fi
+  for f in "${WORK_DIR}"/benchmark-*.log; do
+    if [ -f "${f}" ]; then
+      log "===== $(basename "${f}") (tail 120) ====="
+      tail -n 120 "${f}" || true
+    fi
+  done
   if [ "${STARTED_CONTAINER}" = "1" ]; then
     log "===== docker logs (tail 80) ====="
     docker logs --tail 80 "${CONTAINER}" 2>&1 || true
@@ -106,11 +117,22 @@ if [ -n "${WAIT_PORT}" ]; then
     fi
     sleep 2
   done
+  # 端口可连不代表库可用：docker 的 userland-proxy 在容器一起来就接受宿主机连接。
+  # 容器腿必须另有应用层就绪信号，这里只当早期门禁；漏配的腿由下面的作业兜底检查。
+  if [ "${STARTED_CONTAINER}" = "1" ] && [ -z "${READY_LOG}" ] && [ -z "${SETUP_CMD}" ] \
+    && [ "${SETTLE_SECONDS}" -eq 0 ]; then
+    log "WARN: 该腿只有端口探测、没有应用层就绪信号，可能过早开始压测"
+  fi
 fi
 
 if [ -n "${READY_LOG}" ] && [ "${STARTED_CONTAINER}" = "1" ]; then
   log "等待容器日志出现：${READY_LOG}"
   for i in $(seq 1 90); do
+    # 容器直接退出时不必空等，立刻报出真实原因。
+    if ! docker inspect -f '{{.State.Running}}' "${CONTAINER}" 2>/dev/null | grep -q true; then
+      log "ERROR: 容器已退出，等不到 '${READY_LOG}'"
+      exit 1
+    fi
     # 先整段取回日志再匹配：`docker logs | grep -q` 在 grep 提前退出时会让 docker 收到 SIGPIPE，
     # pipefail 下整条管道判失败，出现「明明就绪却一直重试到超时」。
     container_logs="$(docker logs "${CONTAINER}" 2>&1 || true)"
@@ -131,116 +153,127 @@ if [ "${SETTLE_SECONDS}" -gt 0 ]; then
   sleep "${SETTLE_SECONDS}"
 fi
 
-# 部分库端口通了但实例还在初始化；这类库在 matrix 里用 SETUP_CMD 做真正的就绪确认
-# （例如 SQL Server 重试建库、InfluxDB 2 / QuestDB 探 HTTP 接口）。
+# 端口通了但实例还在初始化时，用 SETUP_CMD 做真正的就绪确认
+# （例如 SQL Server 重试建库、InfluxDB 2 / QuestDB / VictoriaMetrics 探 HTTP 接口）。
 if [ -n "${SETUP_CMD}" ]; then
   log "执行 SETUP_CMD"
-  bash -euo pipefail -c "${SETUP_CMD}"
+  timeout 300 bash -euo pipefail -c "${SETUP_CMD}"
 fi
 
 # ---------------------------------------------------------------------------
-# 2. 找到构建产物并生成冒烟配置
+# 2. 找到构建产物
 # ---------------------------------------------------------------------------
-DIST_DIR="$(find "${REPO_ROOT}/${MODULE}/target" -maxdepth 4 -type f -name benchmark.sh -print 2>/dev/null | head -n 1)"
-if [ -z "${DIST_DIR}" ]; then
+# 用 -print -quit 而不是 `| head -n 1`：后者在匹配到多个文件时 head 提前退出，
+# find 收到 SIGPIPE 返回 141，pipefail 下会让整条赋值语句无声失败。
+DIST_BENCHMARK="$(find "${REPO_ROOT}/${MODULE}/target" -maxdepth 4 -type f -name benchmark.sh -print -quit 2>/dev/null || true)"
+if [ -z "${DIST_BENCHMARK}" ]; then
   log "ERROR: ${MODULE}/target 下找不到 benchmark.sh，构建产物不存在"
   exit 1
 fi
-DIST_DIR="$(dirname "${DIST_DIR}")"
+DIST_DIR="$(dirname "${DIST_BENCHMARK}")"
 log "使用发行包 ${DIST_DIR}"
 
-cp -r "${DIST_DIR}/conf" "${WORK_DIR}/conf"
-# 冒烟统一用最小规模：100 设备 × 10 传感器 × 24 轮。12 种操作等权（写 + 11 类查询），
-# 每台设备各命中两轮，兼顾写入量与查询路径；LOOP 不能小于非零操作数，否则 ConfigDescriptor 直接报错。
-# config.properties 里的同名键以最后一次出现为准，所以先写公共规模项、再写库专属项。
-cat >>"${WORK_DIR}/conf/config.properties" <<'BASECONF'
+# ---------------------------------------------------------------------------
+# 3. 生成配置并跑压测
+# ---------------------------------------------------------------------------
+make_conf() {
+  local loop="$1" proportion="$2"
+  rm -rf "${WORK_DIR}/conf"
+  cp -r "${DIST_DIR}/conf" "${WORK_DIR}/conf"
+  # 冒烟统一用最小规模：100 设备 × 10 传感器。
+  # config.properties 里的同名键以最后一次出现为准，所以先写公共规模项、再写库专属项。
+  cat >>"${WORK_DIR}/conf/config.properties" <<BASECONF
 
 # ---- CI 冒烟公共规模 ----
 DEVICE_NUMBER=100
 SENSOR_NUMBER=10
-LOOP=24
+LOOP=${loop}
 BATCH_SIZE_PER_WRITE=1
 DATA_CLIENT_NUMBER=1
 SCHEMA_CLIENT_NUMBER=1
 GROUP_NUMBER=1
 # 13 项里最后一项 SET_OPERATION 的大多数模块走 IDatabase 默认实现直接抛 UnsupportedOperationException，
-# 打开只会给每条腿加 4 个固定失败、没有信号，先置 0；其余 12 项（写 + 各类查询）等权。
-OPERATION_PROPORTION=1:1:1:1:1:1:1:1:1:1:1:1:0
+# 打开只会给每条腿加若干个固定失败、没有信号，置 0。
+OPERATION_PROPORTION=${proportion}
 IS_DELETE_DATA=false
 TEST_DATA_PERSISTENCE=None
 BASECONF
+  printf '\n# ---- CI 冒烟库专属项 ----\n%s\n' "${SMOKE_CONF}" >>"${WORK_DIR}/conf/config.properties"
+}
 
-printf '\n# ---- CI 冒烟库专属项 ----\n%s\n' "${SMOKE_CONF}" >>"${WORK_DIR}/conf/config.properties"
+run_benchmark() {
+  local label="$1" logfile="${WORK_DIR}/benchmark-${1}.log"
+  set +e
+  ( cd "${DIST_DIR}" && timeout -k 30 300 ./benchmark.sh -cf "${WORK_DIR}/conf" ) >"${logfile}" 2>&1
+  local rc=$?
+  set -e
+  if [ "${rc}" -eq 124 ] || [ "${rc}" -eq 137 ]; then
+    log "ERROR: ${label} 压测 300 秒超时"
+    exit 1
+  fi
+  if [ "${rc}" -ne 0 ]; then
+    log "ERROR: ${label} benchmark.sh 退出码 ${rc}"
+    exit 1
+  fi
+}
 
-log "冒烟配置："
-grep -vE '^\s*(#|$)' "${WORK_DIR}/conf/config.properties" | grep -E '^(DB_SWITCH|HOST|PORT|USERNAME|PASSWORD|DB_NAME|DEVICE_NUMBER|SENSOR_NUMBER|LOOP|BATCH_SIZE_PER_WRITE|DATA_CLIENT_NUMBER|SCHEMA_CLIENT_NUMBER|GROUP_NUMBER|OPERATION_PROPORTION|TOKEN|INFLUXDB_ORG)=' || true
+# 结果矩阵到延迟矩阵之间才是「操作 / 成功数 / 失败数」那张表，后面那张延迟矩阵同样有
+# 以操作名开头的行，按行首匹配会把百分位数字误当成失败数。
+matrix_rows() {
+  awk '/Result Matrix/{f=1; next} /Latency \(ms\) Matrix/{f=0} f && /^[A-Z][A-Z0-9_]* / {print}' "$1"
+}
 
-# ---------------------------------------------------------------------------
-# 3. 跑冒烟
-# ---------------------------------------------------------------------------
-log "开始压测"
-set +e
-( cd "${DIST_DIR}" && timeout 600 ./benchmark.sh -cf "${WORK_DIR}/conf" ) >"${WORK_DIR}/benchmark.log" 2>&1
-RUN_RC=$?
-set -e
+# 校验：每行失败数必须为 0（ALLOW_FAIL_OPS 里的操作除外）；要求里可选要求 INGESTION 确实写成功。
+assert_matrix() {
+  local label="$1" logfile="$2" require_ingestion="$3"
+  local rows row op ok_op ok_point fail_op fail_point count=0 failed=0
+  rows="$(matrix_rows "${logfile}" || true)"
+  if [ -z "${rows}" ]; then
+    log "ERROR: ${label} 日志里没有结果矩阵"
+    exit 1
+  fi
+  log "${label} 操作矩阵（okOp / okPoint / failOp / failPoint）："
+  while IFS= read -r row; do
+    count=$((count + 1))
+    read -r op ok_op ok_point fail_op fail_point _ <<<"${row}" || true
+    printf '  %-24s %-8s %-10s %-8s %s\n' "${op}" "${ok_op}" "${ok_point}" "${fail_op}" "${fail_point}"
+    case "${ok_op}${ok_point}${fail_op}${fail_point}" in
+      *[!0-9]*) log "ERROR: ${label} 矩阵字段不是整数：'${row}'"; exit 1 ;;
+    esac
+    if [ "${fail_op}" -ne 0 ] || [ "${fail_point}" -ne 0 ]; then
+      case " ${ALLOW_FAIL_OPS} " in
+        *" ${op} "*) log "  允许失败（matrix 里声明该库不支持 ${op}）" ;;
+        *) log "ERROR: ${label} 操作 ${op} 失败（failOperation=${fail_op}, failPoint=${fail_point}）"; failed=1 ;;
+      esac
+    fi
+    if [ "${require_ingestion}" = "1" ] && [ "${op}" = "INGESTION" ]; then
+      if [ "${ok_point}" -le 0 ]; then
+        log "ERROR: ${label} 写入成功点数为 0"
+        exit 1
+      fi
+    fi
+  done <<<"${rows}"
+  if [ "${failed}" -ne 0 ]; then
+    exit 1
+  fi
+  if [ "${require_ingestion}" = "1" ] && ! grep -qE '^INGESTION ' <<<"${rows}"; then
+    log "ERROR: ${label} 结果矩阵里没有 INGESTION 行"
+    exit 1
+  fi
+  if [ "${count}" -lt 8 ]; then
+    log "ERROR: ${label} 结果矩阵只有 ${count} 行，覆盖的操作太少"
+    exit 1
+  fi
+}
 
-if [ "${RUN_RC}" -eq 124 ]; then
-  log "ERROR: 压测 600 秒超时"
-  exit 1
-fi
-if [ "${RUN_RC}" -ne 0 ]; then
-  log "ERROR: benchmark.sh 退出码 ${RUN_RC}"
-  exit 1
-fi
+log "===== 第一轮：纯写入 ====="
+make_conf 6 "1:0:0:0:0:0:0:0:0:0:0:0:0"
+run_benchmark write
+assert_matrix "纯写入" "${WORK_DIR}/benchmark-write.log" 1
 
-# ---------------------------------------------------------------------------
-# 4. 校验结果矩阵
-# ---------------------------------------------------------------------------
-if ! grep -q 'Result Matrix' "${WORK_DIR}/benchmark.log"; then
-  log "ERROR: 压测日志里没有 Result Matrix"
-  exit 1
-fi
+log "===== 第二轮：混合读写 ====="
+make_conf 24 "1:1:1:1:1:1:1:1:1:1:1:1:0"
+run_benchmark mix
+assert_matrix "混合读写" "${WORK_DIR}/benchmark-mix.log" 0
 
-# 行格式：%-25s 六列拼接（Operation okOperation okPoint failOperation failPoint throughput）
-ROW="$(grep -m 1 -E '^INGESTION ' "${WORK_DIR}/benchmark.log" || true)"
-if [ -z "${ROW}" ]; then
-  log "ERROR: 结果矩阵里没有 INGESTION 行"
-  exit 1
-fi
-
-field() { printf '%s' "$2" | awk -v s="$1" '{printf "%s", substr($0, s, 25)}' | tr -d ' '; }
-OK_OP="$(field 26 "${ROW}")"
-OK_POINT="$(field 51 "${ROW}")"
-FAIL_OP="$(field 76 "${ROW}")"
-FAIL_POINT="$(field 101 "${ROW}")"
-
-log "INGESTION okOperation=${OK_OP} okPoint=${OK_POINT} failOperation=${FAIL_OP} failPoint=${FAIL_POINT}"
-
-# 把整张操作矩阵回显到 CI 日志，从页面上就能看出这次实际覆盖了哪些操作、各自成败多少。
-log "操作矩阵（okOp / okPoint / failOp / failPoint）："
-while IFS= read -r row; do
-  printf '  %-14s %-7s %-9s %-7s %s\n' \
-    "$(printf '%s' "${row}" | awk '{print $1}')" \
-    "$(field 26 "${row}")" "$(field 51 "${row}")" \
-    "$(field 76 "${row}")" "$(field 101 "${row}")"
-done <<< "$(grep -E '^[A-Z][A-Z0-9_]* ' "${WORK_DIR}/benchmark.log" || true)"
-
-for value in "${OK_OP}" "${OK_POINT}" "${FAIL_OP}" "${FAIL_POINT}"; do
-  case "${value}" in
-    '' | *[!0-9]*)
-      log "ERROR: 结果矩阵字段不是整数：'${value}'"
-      exit 1
-      ;;
-  esac
-done
-
-if [ "${OK_POINT}" -le 0 ]; then
-  log "ERROR: 写入成功点数为 0"
-  exit 1
-fi
-if [ "${FAIL_OP}" -ne 0 ] || [ "${FAIL_POINT}" -ne 0 ]; then
-  log "ERROR: 存在失败操作（failOperation=${FAIL_OP}, failPoint=${FAIL_POINT}）"
-  exit 1
-fi
-
-log "冒烟通过：${OK_POINT} 个点写入成功，0 失败"
+log "冒烟通过：写入正常，除豁免项外无失败"
