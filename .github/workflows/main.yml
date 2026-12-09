@@ -39,7 +39,7 @@ jobs:
         run: echo "date=$(TZ=Asia/Shanghai date +%Y-%m-%d)" >> $GITHUB_OUTPUT
       # checkout iot-benchmark
       - name: checkout iot-benchmark
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: iot-benchmark
       # collect iot-benchmark
@@ -97,12 +97,12 @@ jobs:
       # checkout iot-benchmark（默认即触发本次 run 的仓库与提交）
       # 放在 set java 之前，让 maven 缓存的依赖哈希能读到 pom.xml
       - name: Checkout iot-benchmark
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: iot-benchmark
       # set java
       - name: Set java ${{ matrix.java_version }}
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'zulu'
           java-version: ${{ matrix.java_version }}
@@ -191,7 +191,7 @@ jobs:
     steps:
       # checkout iot-benchmark
       - name: checkout iot-benchmark
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: iot-benchmark
           fetch-depth: 0
