@@ -37,13 +37,13 @@ jobs:
           - name: iotdb-2.0
             module: iotdb-2.0
             image: apache/iotdb:2.0.2-standalone
-            docker_args: -p 36667:6667
-            wait_port: 36667
+            docker_args: -p 16667:6667
+            wait_port: 16667
             ready_log: DataNode is set up successfully
             conf: |
               DB_SWITCH=IoTDB-200-SESSION_BY_TABLET
               HOST=127.0.0.1
-              PORT=36667
+              PORT=16667
               USERNAME=root
               PASSWORD=root
               DB_NAME=test
@@ -51,13 +51,13 @@ jobs:
           - name: iotdb-1.3
             module: iotdb-1.3
             image: apache/iotdb:1.3.2-standalone
-            docker_args: -p 36668:6667
-            wait_port: 36668
+            docker_args: -p 16668:6667
+            wait_port: 16668
             ready_log: DataNode is set up successfully
             conf: |
               DB_SWITCH=IoTDB-130-SESSION_BY_TABLET
               HOST=127.0.0.1
-              PORT=36668
+              PORT=16668
               USERNAME=root
               PASSWORD=root
               DB_NAME=test
@@ -65,30 +65,30 @@ jobs:
           - name: influxdb
             module: influxdb
             image: influxdb:1.8
-            docker_args: -p 38086:8086
-            wait_port: 38086
+            docker_args: -p 18086:8086
+            wait_port: 18086
             conf: |
               DB_SWITCH=InfluxDB
               HOST=127.0.0.1
-              PORT=38086
+              PORT=18086
               DB_NAME=test
 
           - name: influxdb-2.0
             module: influxdb-2.0
             image: influxdb:2.7
             docker_args: >-
-              -p 38087:8086
+              -p 18087:8086
               -e DOCKER_INFLUXDB_INIT_MODE=setup
               -e DOCKER_INFLUXDB_INIT_USERNAME=admin
               -e DOCKER_INFLUXDB_INIT_PASSWORD=admin12345
               -e DOCKER_INFLUXDB_INIT_ORG=bench
               -e DOCKER_INFLUXDB_INIT_BUCKET=test
               -e DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=bench-token-12345
-            wait_port: 38087
+            wait_port: 18087
             # 端口先于 HTTP 服务就绪，等 /health 返回 200 再压，否则首写 EOF。
             setup_cmd: |
               for i in $(seq 1 40); do
-                if curl -fsS http://127.0.0.1:38087/health >/dev/null 2>&1; then
+                if curl -fsS http://127.0.0.1:18087/health >/dev/null 2>&1; then
                   exit 0
                 fi
                 sleep 3
@@ -98,7 +98,7 @@ jobs:
             conf: |
               DB_SWITCH=InfluxDB-2.x
               HOST=127.0.0.1
-              PORT=38087
+              PORT=18087
               USERNAME=admin
               PASSWORD=admin12345
               TOKEN=bench-token-12345
@@ -108,12 +108,12 @@ jobs:
           - name: cnosdb
             module: cnosdb
             image: cnosdb/cnosdb:community-2.5.0
-            docker_args: -p 38902:8902
-            wait_port: 38902
+            docker_args: -p 18902:8902
+            wait_port: 18902
             conf: |
               DB_SWITCH=CnosDB
               HOST=127.0.0.1
-              PORT=38902
+              PORT=18902
               USERNAME=root
               DB_NAME=test
 
@@ -163,23 +163,6 @@ jobs:
                   open(path, 'wb').write(data)
               PYEOF
               ls -lL /tmp/tdlibs | head
-            diag_cmd: |
-              export LD_LIBRARY_PATH=/tmp/tdlibs
-              cd "$GITHUB_WORKSPACE/tdengine-3.0/target/iot-benchmark-tdengine-3.0/iot-benchmark-tdengine-3.0"
-              cat > /tmp/Probe.java <<'EOF2'
-              import java.sql.*;
-              public class Probe {
-                public static void main(String[] a) throws Exception {
-                  Class.forName("com.taosdata.jdbc.TSDBDriver");
-                  try (Connection c = DriverManager.getConnection(
-                      "jdbc:TAOS://127.0.0.1:6030/?user=root&password=taosdata")) {
-                    System.out.println("connected: " + c);
-                  }
-                }
-              }
-              EOF2
-              javac -cp "lib/*" -d /tmp /tmp/Probe.java
-              java -Djava.library.path=/tmp/tdlibs -cp "/tmp:lib/*" Probe
             # 6030 由 taosd 早期监听，mnode 起来之前建库会失败；用 6041 的 REST 探活。
             setup_cmd: |
               for i in $(seq 1 40); do
@@ -204,12 +187,12 @@ jobs:
           - name: questdb
             module: questdb
             image: questdb/questdb:6.5.4
-            docker_args: -p 38812:8812 -p 38900:9000
-            wait_port: 38812
+            docker_args: -p 18812:8812 -p 18900:9000
+            wait_port: 18812
             # 8812 的 PG 端口先于 HTTP 服务可用，用 9000 的 /exec 探活，避免首连 EOF。
             setup_cmd: |
               for i in $(seq 1 40); do
-                if curl -fsS -G "http://127.0.0.1:38900/exec" --data-urlencode "query=select 1" >/dev/null 2>&1; then
+                if curl -fsS -G "http://127.0.0.1:18900/exec" --data-urlencode "query=select 1" >/dev/null 2>&1; then
                   exit 0
                 fi
                 sleep 3
@@ -219,16 +202,16 @@ jobs:
             conf: |
               DB_SWITCH=QuestDB
               HOST=127.0.0.1
-              PORT=38812
+              PORT=18812
               USERNAME=admin
               PASSWORD=quest
               DB_NAME=test
 
           - name: timescaledb
             module: timescaledb
-            image: timescale/timescaledb:latest-pg16
-            docker_args: -p 35432:5432 -e POSTGRES_PASSWORD=postgres
-            wait_port: 35432
+            image: timescale/timescaledb:2.32.2-pg16
+            docker_args: -p 15432:5432 -e POSTGRES_PASSWORD=postgres
+            wait_port: 15432
             # 端口先于实例就绪打开，用 pg_isready 确认真正能接受连接。
             setup_cmd: |
               for i in $(seq 1 40); do
@@ -243,7 +226,7 @@ jobs:
             conf: |
               DB_SWITCH=TimescaleDB
               HOST=127.0.0.1
-              PORT=35432
+              PORT=15432
               USERNAME=postgres
               PASSWORD=postgres
               DB_NAME=test
@@ -251,22 +234,22 @@ jobs:
           - name: victoriametrics
             module: victoriametrics
             image: victoriametrics/victoria-metrics:v1.158.0
-            docker_args: -p 38428:8428
-            wait_port: 38428
+            docker_args: -p 18428:8428
+            wait_port: 18428
             conf: |
               DB_SWITCH=VictoriaMetrics
               HOST=127.0.0.1
-              PORT=38428
+              PORT=18428
               DB_NAME=test
 
           - name: mssqlserver
             module: mssqlserver
-            image: mcr.microsoft.com/mssql/server:2022-latest
+            image: mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04
             docker_args: >-
-              -p 31433:1433
+              -p 11433:1433
               -e ACCEPT_EULA=Y
               -e MSSQL_SA_PASSWORD=Benchmark!Passw0rd
-            wait_port: 31433
+            wait_port: 11433
             # 模块连默认库 test，镜像启动后先建库；实例初始化比端口监听慢，这里重试。
             setup_cmd: |
               sqlcmd_bin=/opt/mssql-tools18/bin/sqlcmd
@@ -283,7 +266,7 @@ jobs:
             conf: |
               DB_SWITCH=MsSqlServer
               HOST=127.0.0.1
-              PORT=31433
+              PORT=11433
               USERNAME=sa
               PASSWORD=Benchmark!Passw0rd
               DB_NAME=test
@@ -293,16 +276,16 @@ jobs:
             image: dolphindb/dolphindb:v3.00.6
             # 镜像自带社区版 license（2 核 8G），hostname 必须固定。
             docker_args: >-
-              -p 38849:8848
+              -p 18849:8848
               --cpus=2
               -m 8g
               --hostname iot-benchmark-dolphindb
-            wait_port: 38849
+            wait_port: 18849
             settle_seconds: 45
             conf: |
               DB_SWITCH=DolphinDB-3-MTW
               HOST=127.0.0.1
-              PORT=38849
+              PORT=18849
               USERNAME=admin
               PASSWORD=123456
               DB_NAME=test
@@ -318,18 +301,28 @@ jobs:
               DB_NAME=test
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: 'zulu'
           java-version: "17"
-          cache: maven
+
+      # 照 main.yml 的做法按模块分键缓存依赖：12 条腿各存各的，避免同一把 key 互相覆盖。
+      - name: Restore maven repository cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/repository
+          key: maven-smoke-${{ runner.os }}-${{ matrix.module }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-smoke-${{ runner.os }}-${{ matrix.module }}-
 
       - name: Build ${{ matrix.module }}
+        env:
+          MAVEN_OPTS: -Daether.connector.http.retryHandler.count=5
         run: mvn -B -pl "${{ matrix.module }}" -am package -DskipTests
 
-      - name: 安装数据库客户端（按需）
+      - name: Install database client
         if: ${{ matrix.client_setup != '' }}
         env:
           IMAGE: ${{ matrix.image }}
@@ -346,8 +339,4 @@ jobs:
           SETTLE_SECONDS: ${{ matrix.settle_seconds }}
           SMOKE_CONF: ${{ matrix.conf }}
         run: bash .github/scripts/benchmark-smoke.sh
-
-      - name: 失败诊断（按需）
-        if: failure() && matrix.diag_cmd != ''
-        run: ${{ matrix.diag_cmd }}
 

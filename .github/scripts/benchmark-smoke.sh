@@ -36,12 +36,12 @@ log() { echo "[smoke] $*"; }
 dump_logs() {
   if [ -f "${WORK_DIR}/benchmark.log" ]; then
     for f in "${DIST_DIR}"/logs/log_error.log "${DIST_DIR}"/logs/log_warn.log; do
-    if [ -f "${f}" ]; then
-      log "===== ${f#${DIST_DIR}/} (tail 80) ====="
-      tail -80 "${f}"
-    fi
-  done
-  log "===== benchmark.log (tail 120) ====="
+      if [ -f "${f}" ]; then
+        log "===== ${f#"${DIST_DIR}"/} (tail 80) ====="
+        tail -80 "${f}"
+      fi
+    done
+    log "===== benchmark.log (tail 120) ====="
     tail -n 120 "${WORK_DIR}/benchmark.log" || true
   fi
   if [ "${STARTED_CONTAINER}" = "1" ]; then
@@ -70,33 +70,10 @@ trap cleanup EXIT
 # 1. 起被测库
 # ---------------------------------------------------------------------------
 if [ -n "${IMAGE}" ]; then
-  # runner 上偶发固定宿主端口已被占用（address already in use），占用时顺延到下一个空端口，
-  # 同时把端口改写进容器参数与冒烟配置，避免为了碰运气反复重跑整条腿。
-  if [ -n "${WAIT_PORT}" ]; then
-    FREE_PORT="$(python3 - "${WAIT_PORT}" <<'PYEOF'
-import socket, sys
-port = int(sys.argv[1])
-for candidate in range(port, port + 200):
-    with socket.socket() as sock:
-        try:
-            sock.bind(("127.0.0.1", candidate))
-        except OSError:
-            continue
-    print(candidate)
-    break
-PYEOF
-)"
-    if [ -n "${FREE_PORT}" ] && [ "${FREE_PORT}" != "${WAIT_PORT}" ]; then
-      log "宿主端口 ${WAIT_PORT} 被占用，改用 ${FREE_PORT}"
-      DOCKER_ARGS="${DOCKER_ARGS//${WAIT_PORT}/${FREE_PORT}}"
-      SMOKE_CONF="${SMOKE_CONF//${WAIT_PORT}/${FREE_PORT}}"
-      WAIT_PORT="${FREE_PORT}"
-    fi
-  fi
   log "启动容器 ${IMAGE}"
-  docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
+  # runner 上偶发 docker 网络驱动报错（failed to set up container networking），重试几次；
+  # 每次重试前清掉半成品容器。宿主端口一律取临时端口段（32768-60999）以下的固定值。
   # shellcheck disable=SC2086
-  # runner 上偶发 docker 网络驱动报错（failed to set up container networking），重试几次。
   run_ok=0
   for attempt in 1 2 3; do
     docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
@@ -151,8 +128,8 @@ if [ "${SETTLE_SECONDS}" -gt 0 ]; then
   sleep "${SETTLE_SECONDS}"
 fi
 
-# 部分库（SQL Server）端口通了但实例还在初始化，给一小段缓冲；
-# 这类库在 matrix 里用 SETUP_CMD 做真正的就绪确认（重试建库/查询）。
+# 部分库端口通了但实例还在初始化；这类库在 matrix 里用 SETUP_CMD 做真正的就绪确认
+# （例如 SQL Server 重试建库、InfluxDB 2 / QuestDB 探 HTTP 接口）。
 if [ -n "${SETUP_CMD}" ]; then
   log "执行 SETUP_CMD"
   bash -euo pipefail -c "${SETUP_CMD}"

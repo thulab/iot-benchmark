@@ -37,6 +37,8 @@ Spotless runs automatically during `validate` phase. On JDK <= 11, spotless is s
 - **`core-test.yml`** — `mvn -B test -pl core` on JDK 17. Any new core unit test must pass here.
 - **`spotless.yml`** — `mvn spotless:check`. Run `mvn spotless:apply` locally before pushing.
 
+- **`db-smoke-test.yml`** — 12 个模块各起一个数据库容器，用发行包打一轮纯写冒烟（100 设备 × 10 传感器 × 10 轮 = 1 万点），断言 `INGESTION` 行 `okPoint > 0` 且失败数为 0。PR 到 master 命中 `core/**`、`*/src/main/java/**`、`*/pom.xml`、`configuration/**` 或本工作流/脚本时触发，也可手动 dispatch；每周一另跑一次 master，用来发现上游镜像漂移这类环境变化。脚本 `.github/scripts/benchmark-smoke.sh` 可本地复跑。
+
 `main.yml` is a release-artifact build (matrix over `iotdb-1.3`, `iotdb-2.0`, `influxdb`, `influxdb-2.0`, `timescaledb`, `timescaledb-cluster`) triggered on master pushes, not a PR gate.
 
 ## Running a Benchmark
