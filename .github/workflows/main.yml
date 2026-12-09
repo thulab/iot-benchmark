@@ -83,7 +83,9 @@ jobs:
   compile:
     runs-on: ubuntu-latest
     needs: [collect]
-    if: needs.collect.outputs.skip != 'true'
+    # 写了 if 就不再默认叠加 success()，上游被跳过或失败时 outputs 是空串，
+    # 只看 skip 会让本 job 在 collect 没跑起来时照样执行，必须显式判断 result
+    if: needs.collect.result == 'success' && needs.collect.outputs.skip != 'true'
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -137,7 +139,8 @@ jobs:
   push-commit:
     runs-on: ubuntu-latest
     needs: [collect,compile]
-    if: needs.collect.outputs.skip != 'true'
+    # 同上：任一腿构建失败就不能把这次提交记成已发布，否则去重会把失败永久掩盖
+    if: needs.collect.result == 'success' && needs.compile.result == 'success' && needs.collect.outputs.skip != 'true'
     timeout-minutes: 10
     steps:
       # checkout iot-benchmark
@@ -165,7 +168,11 @@ jobs:
               exit 0
             fi
             echo "push rejected on attempt $i, rebasing"
-            git pull --rebase origin master
+            # set -e 下 rebase 失败会直接终止，这里给个明确的失败原因
+            if ! git pull --rebase origin master; then
+              echo "rebase failed on attempt $i"
+              exit 1
+            fi
           done
           echo "push failed after 5 attempts"
           exit 1
