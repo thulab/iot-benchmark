@@ -7,6 +7,7 @@
 #   IMAGE          被测库镜像，空表示嵌入式库（SQLite）不需要起容器
 #   DOCKER_ARGS    docker run 的额外参数（端口映射、环境变量、资源限制）
 #   WAIT_PORT      等待容器端口可连的端口，空则跳过等待
+#   READY_LOG      容器日志里出现即视为就绪的字符串（端口先于服务就绪的库用），可空
 #   SETUP_CMD      起库后、压测前执行的命令（如预建库），可空
 #   SMOKE_CONF     追加到 config.properties 的多行配置
 #
@@ -18,6 +19,7 @@ MODULE="${MODULE:?MODULE 必须设置}"
 IMAGE="${IMAGE:-}"
 DOCKER_ARGS="${DOCKER_ARGS:-}"
 WAIT_PORT="${WAIT_PORT:-}"
+READY_LOG="${READY_LOG:-}"
 SETUP_CMD="${SETUP_CMD:-}"
 SMOKE_CONF="${SMOKE_CONF:?SMOKE_CONF 必须设置}"
 
@@ -76,6 +78,21 @@ if [ -n "${WAIT_PORT}" ]; then
     fi
     if [ "$i" -eq 60 ]; then
       log "ERROR: 120 秒内没有等到端口 ${WAIT_PORT}"
+      exit 1
+    fi
+    sleep 2
+  done
+fi
+
+if [ -n "${READY_LOG}" ] && [ "${STARTED_CONTAINER}" = "1" ]; then
+  log "等待容器日志出现：${READY_LOG}"
+  for i in $(seq 1 90); do
+    if docker logs "${CONTAINER}" 2>&1 | grep -qF "${READY_LOG}"; then
+      log "服务已就绪（第 ${i} 次探测）"
+      break
+    fi
+    if [ "$i" -eq 90 ]; then
+      log "ERROR: 180 秒内容器日志里没有出现 '${READY_LOG}'"
       exit 1
     fi
     sleep 2

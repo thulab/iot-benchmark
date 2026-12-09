@@ -39,6 +39,7 @@ jobs:
             image: apache/iotdb:2.0.2-standalone
             docker_args: -p 36667:6667
             wait_port: 36667
+            ready_log: DataNode is set up successfully
             conf: |
               DB_SWITCH=IoTDB-200-SESSION_BY_TABLET
               HOST=127.0.0.1
@@ -52,6 +53,7 @@ jobs:
             image: apache/iotdb:1.3.2-standalone
             docker_args: -p 36668:6667
             wait_port: 36668
+            ready_log: DataNode is set up successfully
             conf: |
               DB_SWITCH=IoTDB-130-SESSION_BY_TABLET
               HOST=127.0.0.1
@@ -140,6 +142,16 @@ jobs:
             image: timescale/timescaledb:latest-pg16
             docker_args: -p 35432:5432 -e POSTGRES_PASSWORD=postgres
             wait_port: 35432
+            # 端口先于实例就绪打开，用 pg_isready 确认真正能接受连接。
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if docker exec "$CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "TimescaleDB 未就绪" >&2
+              exit 1
             conf: |
               DB_SWITCH=TimescaleDB
               HOST=127.0.0.1
@@ -234,6 +246,7 @@ jobs:
           IMAGE: ${{ matrix.image }}
           DOCKER_ARGS: ${{ matrix.docker_args }}
           WAIT_PORT: ${{ matrix.wait_port }}
+          READY_LOG: ${{ matrix.ready_log }}
           SETUP_CMD: ${{ matrix.setup_cmd }}
           SMOKE_CONF: ${{ matrix.conf }}
         run: bash .github/scripts/benchmark-smoke.sh
