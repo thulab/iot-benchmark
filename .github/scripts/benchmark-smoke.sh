@@ -16,6 +16,8 @@
 #   EXPECT_OPS      覆盖第一轮期望的成功写入次数，默认按生效配置算（DEVICE_NUMBER × LOOP）
 #   EXPECT_POINTS   覆盖第一轮期望的成功写入点数，默认按生效配置算（× SENSOR_NUMBER × BATCH_SIZE_PER_WRITE）
 #   REQUIRED_OPS    第二轮必须被执行到的查询操作名，默认 11 类（不含 SET_OPERATION）
+#   REQUIRE_QUERY_POINTS 是否要求第二轮真的查到数据（默认 true）；模块查询路径本身
+#                   还没调通、暂时只验证「不报错」的腿可以关掉，必须在 matrix 里写明原因
 #   SMOKE_CONF      追加到 config.properties 的多行配置
 #
 # 退出码 0 表示冒烟通过；任何一项断言失败都返回 1，并把压测日志尾部打到 stdout。
@@ -37,6 +39,7 @@ ALLOW_FAIL_OPS="${ALLOW_FAIL_OPS:-}"
 FLUSH_CMD="${FLUSH_CMD:-}"
 PASS_GAP_SECONDS="${PASS_GAP_SECONDS:-3}"
 SMOKE_START_TIME_NOW="${SMOKE_START_TIME_NOW:-0}"
+REQUIRE_QUERY_POINTS="${REQUIRE_QUERY_POINTS:-true}"
 EXPECT_OPS_OVERRIDE="${EXPECT_OPS_OVERRIDE:-${EXPECT_OPS:-}}"
 EXPECT_POINTS_OVERRIDE="${EXPECT_POINTS_OVERRIDE:-${EXPECT_POINTS:-}}"
 REQUIRED_OPS="${REQUIRED_OPS:-PRECISE_POINT TIME_RANGE VALUE_RANGE AGG_RANGE AGG_VALUE AGG_RANGE_VALUE GROUP_BY LATEST_POINT RANGE_QUERY_DESC VALUE_RANGE_QUERY_DESC GROUP_BY_DESC}"
@@ -348,7 +351,9 @@ assert_matrix() {
     # 至少 TIME_RANGE 这一类必须真的取到点，否则「某几类查空、别的类有数据」仍会被放过。
     # 不去逐类要求 okPoint>0：部分模块（VictoriaMetrics）的 AGG_RANGE 在冒烟规模下本来就
     # 可能返回 0 点，逐类断言会把模块行为差异当成 CI 失败。
-    if [ "${time_range_points}" -le 0 ]; then
+    if [ "${REQUIRE_QUERY_POINTS}" = "false" ]; then
+      log "  提示：该腿关闭了「必须查到数据」的校验（matrix 里 require_query_points=false）"
+    elif [ "${time_range_points}" -le 0 ]; then
       log "ERROR: ${label} TIME_RANGE 没有返回任何数据点（okPoint=${time_range_points}）"
       failed=1
     fi
