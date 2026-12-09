@@ -128,6 +128,15 @@ jobs:
               -e TAOS_FQDN=localhost
               -e TDENGINE_REPLICA=1
             wait_port: 6030
+            # 模块用 jdbc:TAOS:// 原生驱动，需要 libtaos。官方 client 包只带 versioned
+            # 文件名，补一个 libtaos.so 软链并把它加进 LD_LIBRARY_PATH。
+            client_setup: |
+              curl -fsSL -o /tmp/tdengine-client.tar.gz \
+                "https://www.taosdata.com/assets-download/3.0/TDengine-client-3.3.6.13-Linux-x64.tar.gz"
+              tar -xzf /tmp/tdengine-client.tar.gz -C /tmp
+              ln -sf libtaos.so.3.3.6.13 /tmp/TDengine-client-3.3.6.13/driver/libtaos.so
+              echo "LD_LIBRARY_PATH=/tmp/TDengine-client-3.3.6.13/driver" >> "$GITHUB_ENV"
+              ls -l /tmp/TDengine-client-3.3.6.13/driver
             # 6030 由 taosd 早期监听，mnode 起来之前建库会失败；用 6041 的 REST 探活。
             setup_cmd: |
               for i in $(seq 1 40); do
@@ -264,6 +273,10 @@ jobs:
 
       - name: Build ${{ matrix.module }}
         run: mvn -B -pl "${{ matrix.module }}" -am package -DskipTests
+
+      - name: 安装数据库客户端（按需）
+        if: ${{ matrix.client_setup != '' }}
+        run: ${{ matrix.client_setup }}
 
       - name: Smoke test
         env:
