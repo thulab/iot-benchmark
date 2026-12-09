@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 对单个数据库模块跑一段 iot-benchmark 冒烟：起库 -> 纯写一轮 -> 混合读写一轮 -> 校验结果矩阵。
+# 对单个数据库模块跑一段 iot-benchmark 冒烟：起库 -> 纯写一轮 -> 查询一轮 -> 校验结果矩阵。
 #
 # 入参全部走环境变量，由 .github/workflows/db-smoke-test.yml 的 matrix 提供：
 #   MODULE          Maven 模块目录名（如 iotdb-2.0）
@@ -17,7 +17,7 @@
 #
 # 为什么分两轮：操作是按权重随机抽的（见 OperationController），单轮 24 次抽样里
 # INGESTION 有百分之十几的概率一次都不出现，那样就没写到数据、查询也查不到东西。
-# 第一轮把比例设成纯写，保证一定写入；第二轮再按 12 项等权跑，覆盖各类查询。
+# 第一轮把比例设成纯写，保证一定写入；第二轮只跑 11 类查询，读第一轮写下的数据。
 
 set -euo pipefail
 
@@ -177,7 +177,7 @@ log "使用发行包 ${DIST_DIR}"
 # 3. 生成配置并跑压测
 # ---------------------------------------------------------------------------
 make_conf() {
-  local loop="$1" proportion="$2"
+  local loop="$1" proportion="$2" create_schema="$3"
   rm -rf "${WORK_DIR}/conf"
   cp -r "${DIST_DIR}/conf" "${WORK_DIR}/conf"
   # 冒烟统一用最小规模：100 设备 × 10 传感器。
@@ -195,6 +195,8 @@ GROUP_NUMBER=1
 # 13 项里最后一项 SET_OPERATION 的大多数模块走 IDatabase 默认实现直接抛 UnsupportedOperationException，
 # 打开只会给每条腿加若干个固定失败、没有信号，置 0。
 OPERATION_PROPORTION=${proportion}
+# 第二轮沿用第一轮建的 schema：多数模块的 registerSchema 不可重入，重建会报 already exists
+CREATE_SCHEMA=${create_schema}
 IS_DELETE_DATA=false
 TEST_DATA_PERSISTENCE=None
 BASECONF
@@ -267,12 +269,15 @@ assert_matrix() {
 }
 
 log "===== 第一轮：纯写入 ====="
-make_conf 6 "1:0:0:0:0:0:0:0:0:0:0:0:0"
+make_conf 6 "1:0:0:0:0:0:0:0:0:0:0:0:0" true
 run_benchmark write
 assert_matrix "纯写入" "${WORK_DIR}/benchmark-write.log" 1
 
-log "===== 第二轮：混合读写 ====="
-make_conf 24 "1:1:1:1:1:1:1:1:1:1:1:1:0"
+# 第二轮只跑查询：再写一遍会和第一轮落在同一批主键上（START_TIME 固定），
+# 各库对重复主键的处理不一致（SQLite 直接报错、TimescaleDB 报 relation 冲突），
+# 与其冒着误报的风险，不如让第二轮只读第一轮写下的数据。
+log "===== 第二轮：11 类查询 ====="
+make_conf 24 "0:1:1:1:1:1:1:1:1:1:1:1:0" false
 run_benchmark mix
 assert_matrix "混合读写" "${WORK_DIR}/benchmark-mix.log" 0
 
