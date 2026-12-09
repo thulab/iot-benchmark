@@ -13,8 +13,8 @@
 #   FLUSH_CMD       两轮之间执行的命令（强制刷盘/提交），可空
 #   PASS_GAP_SECONDS 两轮之间的固定等待秒数，默认 3
 #   ALLOW_FAIL_OPS  该库已知不支持、允许失败的操作名，逗号或空格分隔，默认空
-#   EXPECT_OPS      第一轮期望的成功写入次数，默认 600（100 设备 × LOOP=6）
-#   EXPECT_POINTS   第一轮期望的成功写入点数，默认 6000（× 10 传感器）
+#   EXPECT_OPS      覆盖第一轮期望的成功写入次数，默认按生效配置算（DEVICE_NUMBER × LOOP）
+#   EXPECT_POINTS   覆盖第一轮期望的成功写入点数，默认按生效配置算（× SENSOR_NUMBER × BATCH_SIZE_PER_WRITE）
 #   REQUIRED_OPS    第二轮必须被执行到的查询操作名，默认 11 类（不含 SET_OPERATION）
 #   SMOKE_CONF      追加到 config.properties 的多行配置
 #
@@ -37,8 +37,8 @@ ALLOW_FAIL_OPS="${ALLOW_FAIL_OPS:-}"
 FLUSH_CMD="${FLUSH_CMD:-}"
 PASS_GAP_SECONDS="${PASS_GAP_SECONDS:-3}"
 SMOKE_START_TIME_NOW="${SMOKE_START_TIME_NOW:-0}"
-EXPECT_OPS="${EXPECT_OPS:-600}"
-EXPECT_POINTS="${EXPECT_POINTS:-6000}"
+EXPECT_OPS_OVERRIDE="${EXPECT_OPS_OVERRIDE:-${EXPECT_OPS:-}}"
+EXPECT_POINTS_OVERRIDE="${EXPECT_POINTS_OVERRIDE:-${EXPECT_POINTS:-}}"
 REQUIRED_OPS="${REQUIRED_OPS:-PRECISE_POINT TIME_RANGE VALUE_RANGE AGG_RANGE AGG_VALUE AGG_RANGE_VALUE GROUP_BY LATEST_POINT RANGE_QUERY_DESC VALUE_RANGE_QUERY_DESC GROUP_BY_DESC}"
 SMOKE_CONF="${SMOKE_CONF:?SMOKE_CONF 必须设置}"
 # 逗号、Tab、换行都当成空格，避免 matrix 里写成 "A, B" 时匹配不上。
@@ -49,6 +49,14 @@ WORK_DIR="$(mktemp -d)"
 CONTAINER="iot-benchmark-smoke-${MODULE//[^a-zA-Z0-9]/_}"
 STARTED_CONTAINER=0
 DIST_DIR=""
+case "${SMOKE_START_TIME_NOW}" in
+1 | true | yes)
+    # 取当前时刻：VictoriaMetrics 默认只保留 1 个月，2022 年的数据会被直接丢弃。
+    # 刚写入的数据有约 30 秒不可查窗口，靠 matrix 里的 FLUSH_CMD 强制刷盘绕过。
+    SMOKE_START_TIME="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
+    ;;
+*) SMOKE_START_TIME="" ;;
+esac
 export CONTAINER
 
 log() { echo "[smoke] $*"; }
@@ -215,13 +223,12 @@ TEST_DATA_PERSISTENCE=None
 BASECONF
   printf '\n# ---- CI 冒烟库专属项 ----\n%s\n' "${SMOKE_CONF}" >>"${WORK_DIR}/conf/config.properties"
   # 有些库会丢弃过老的样本（VictoriaMetrics 默认只保留 1 个月），默认的 2022 年起始时间
-  # 写进去等于没写，第二轮自然查不到数据。
-  case "${SMOKE_START_TIME_NOW}" in
-  1 | true | yes)
-    printf '\n# ---- CI 冒烟：把起始时间设成当前时刻 ----\nSTART_TIME=%s\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" >>"${WORK_DIR}/conf/config.properties"
-    ;;
-  esac
+  # 写进去等于没写，第二轮自然查不到数据。两轮必须用同一个起始时间，否则第二轮的时间窗
+  # 会整体落到第一轮数据之后。
+  if [ -n "${SMOKE_START_TIME:-}" ]; then
+    printf '\n# ---- CI 冒烟：固定的起始时间 ----\nSTART_TIME=%s\n' \
+      "${SMOKE_START_TIME}" >>"${WORK_DIR}/conf/config.properties"
+  fi
 }
 
 run_benchmark() {
@@ -254,7 +261,7 @@ assert_matrix() {
   local label="$1" logfile="$2" mode="$3"
   local rows row op ok_op ok_point fail_op fail_point field
   local count=0 failed=0 attempted=" " query_points=0 ingestion_seen=0
-  local ingestion_ops="" ingestion_points=""
+  local ingestion_ops="" ingestion_points="" time_range_points=-1
 
   rows="$(matrix_rows "${logfile}" || true)"
   if [ -z "${rows}" ]; then
@@ -279,13 +286,30 @@ assert_matrix() {
     fi
     if [ "${fail_op}" -ne 0 ] || [ "${fail_point}" -ne 0 ]; then
       case " ${ALLOW_FAIL_OPS_NORM} " in
-        *" ${op} "*) log "  允许失败（matrix 里声明该库不支持 ${op}）" ;;
+        *" ${op} "*)
+          # 豁免只对「一次都没成功」成立：有成功有失败说明这条路径本身有 bug，
+          # 不是库不支持，不能一起放过。
+          if [ "${ok_op}" -gt 0 ]; then
+            log "ERROR: ${label} 操作 ${op} 有成功也有失败（okOperation=${ok_op}, failOperation=${fail_op}），不是不支持"
+            failed=1
+          else
+            log "  允许失败（matrix 里声明该库不支持 ${op}）"
+          fi
+          ;;
         *)
           log "ERROR: ${label} 操作 ${op} 失败（failOperation=${fail_op}, failPoint=${fail_point}）"
           failed=1
           ;;
       esac
+    elif case " ${ALLOW_FAIL_OPS_NORM} " in *" ${op} "*) true ;; *) false ;; esac; then
+      if [ "${ok_op}" -gt 0 ]; then
+        log "  提示：${op} 在豁免名单里但本次全部成功，可以考虑从 matrix 移除"
+      fi
     fi
+    case "${op}" in
+      TIME_RANGE) time_range_points="${ok_point}" ;;
+      AGG_RANGE) : ;;
+    esac
     if [ "${op}" = "INGESTION" ]; then
       ingestion_seen=1
       ingestion_ops="${ok_op}"
@@ -321,6 +345,13 @@ assert_matrix() {
       log "ERROR: ${label} 所有查询的成功点数都是 0，第二轮很可能查到了空结果"
       failed=1
     fi
+    # 至少 TIME_RANGE 这一类必须真的取到点，否则「某几类查空、别的类有数据」仍会被放过。
+    # 不去逐类要求 okPoint>0：部分模块（VictoriaMetrics）的 AGG_RANGE 在冒烟规模下本来就
+    # 可能返回 0 点，逐类断言会把模块行为差异当成 CI 失败。
+    if [ "${time_range_points}" -le 0 ]; then
+      log "ERROR: ${label} TIME_RANGE 没有返回任何数据点（okPoint=${time_range_points}）"
+      failed=1
+    fi
   fi
 
   if [ "${count}" -lt 8 ]; then
@@ -332,8 +363,26 @@ assert_matrix() {
   fi
 }
 
+# 期望规模按最终生效的配置算：matrix 的 conf 里若覆盖了 DEVICE_NUMBER / LOOP 等，
+# 写死的 600/6000 会误报。
+conf_value() {
+  grep -E "^$1=" "$2" | tail -1 | cut -d= -f2-
+}
+
 log "===== 第一轮：纯写入 ====="
 make_conf 6 "1:0:0:0:0:0:0:0:0:0:0:0:0" true
+CONF_FILE="${WORK_DIR}/conf/config.properties"
+if [ -n "${EXPECT_OPS_OVERRIDE}" ]; then
+  EXPECT_OPS="${EXPECT_OPS_OVERRIDE}"
+else
+  EXPECT_OPS="$(( $(conf_value DEVICE_NUMBER "${CONF_FILE}") * $(conf_value LOOP "${CONF_FILE}") ))"
+fi
+if [ -n "${EXPECT_POINTS_OVERRIDE}" ]; then
+  EXPECT_POINTS="${EXPECT_POINTS_OVERRIDE}"
+else
+  EXPECT_POINTS="$(( EXPECT_OPS * $(conf_value SENSOR_NUMBER "${CONF_FILE}") * $(conf_value BATCH_SIZE_PER_WRITE "${CONF_FILE}") ))"
+fi
+log "第一轮期望写入 ${EXPECT_OPS} 次 / ${EXPECT_POINTS} 点"
 run_benchmark write
 assert_matrix "纯写入" "${WORK_DIR}/benchmark-write.log" write
 
@@ -348,6 +397,8 @@ sleep "${PASS_GAP_SECONDS}"
 # 第二轮只跑查询：再写一遍会和第一轮落在同一批主键上（START_TIME 固定），
 # 各库对重复主键的处理不一致（SQLite 直接报 table 冲突、TimescaleDB 报 relation 冲突），
 # 与其冒着误报的风险，不如让第二轮只读第一轮写下的数据。
+# 操作由固定种子（客户端 id）决定，DATA_CLIENT_NUMBER=1 时两轮的抽取序列是确定的，
+# LOOP=24 恰好覆盖全部 11 类。改 LOOP 或比例时要重新确认覆盖：覆盖不足会直接报红。
 log "===== 第二轮：11 类查询 ====="
 make_conf 24 "0:1:1:1:1:1:1:1:1:1:1:1:0" false
 run_benchmark mix
