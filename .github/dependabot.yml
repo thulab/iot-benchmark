@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # workflow 里的 action 已按 commit SHA 固定，这里让 bot 只负责提升级 PR
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
