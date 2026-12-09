@@ -1,0 +1,239 @@
+name: db-smoke-test
+
+# 每个受支持的数据库：起库 -> 用 iot-benchmark 打一轮纯写冒烟 -> 校验结果矩阵。
+# 断言口径：benchmark.sh 退出码 0、日志里有 Result Matrix、INGESTION 行写入成功点数 > 0 且失败数为 0。
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - "core/**"
+      - "*/src/main/java/**"
+      - "*/pom.xml"
+      - "pom.xml"
+      - "configuration/**"
+      - ".github/scripts/benchmark-smoke.sh"
+      - ".github/workflows/db-smoke-test.yml"
+  workflow_dispatch:
+  # 每周一凌晨跑一次 master，兜住上游镜像 tag 漂移这类环境变化。
+  schedule:
+    - cron: "0 2 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iotdb-2.0
+            module: iotdb-2.0
+            image: apache/iotdb:2.0.2-standalone
+            docker_args: -p 36667:6667
+            wait_port: 36667
+            conf: |
+              DB_SWITCH=IoTDB-200-SESSION_BY_TABLET
+              HOST=127.0.0.1
+              PORT=36667
+              USERNAME=root
+              PASSWORD=root
+              DB_NAME=test
+
+          - name: iotdb-1.3
+            module: iotdb-1.3
+            image: apache/iotdb:1.3.2-standalone
+            docker_args: -p 36668:6667
+            wait_port: 36668
+            conf: |
+              DB_SWITCH=IoTDB-130-SESSION_BY_TABLET
+              HOST=127.0.0.1
+              PORT=36668
+              USERNAME=root
+              PASSWORD=root
+              DB_NAME=test
+
+          - name: influxdb
+            module: influxdb
+            image: influxdb:1.8
+            docker_args: -p 38086:8086
+            wait_port: 38086
+            conf: |
+              DB_SWITCH=InfluxDB
+              HOST=127.0.0.1
+              PORT=38086
+              DB_NAME=test
+
+          - name: influxdb-2.0
+            module: influxdb-2.0
+            image: influxdb:2.7
+            docker_args: >-
+              -p 38087:8086
+              -e DOCKER_INFLUXDB_INIT_MODE=setup
+              -e DOCKER_INFLUXDB_INIT_USERNAME=admin
+              -e DOCKER_INFLUXDB_INIT_PASSWORD=admin12345
+              -e DOCKER_INFLUXDB_INIT_ORG=bench
+              -e DOCKER_INFLUXDB_INIT_BUCKET=test
+              -e DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=bench-token-12345
+            wait_port: 38087
+            conf: |
+              DB_SWITCH=InfluxDB-2.x
+              HOST=127.0.0.1
+              PORT=38087
+              USERNAME=admin
+              PASSWORD=admin12345
+              TOKEN=bench-token-12345
+              INFLUXDB_ORG=bench
+              DB_NAME=test
+
+          - name: cnosdb
+            module: cnosdb
+            image: cnosdb/cnosdb:latest
+            docker_args: -p 38902:8902
+            wait_port: 38902
+            conf: |
+              DB_SWITCH=CnosDB
+              HOST=127.0.0.1
+              PORT=38902
+              USERNAME=root
+              DB_NAME=test
+
+          - name: tdengine-3.0
+            module: tdengine-3.0
+            image: tdengine/tdengine:3.3
+            # mnode 把 endpoint 报给客户端，bridge 端口映射下客户端回连失败，必须 host 网络。
+            docker_args: >-
+              --network host
+              --hostname iot-benchmark-tdengine
+              -e TDENGINE_REPLICA=1
+            wait_port: 6030
+            conf: |
+              DB_SWITCH=TDengine-3
+              HOST=127.0.0.1
+              PORT=6030
+              USERNAME=root
+              PASSWORD=taosdata
+              DB_NAME=test
+
+          - name: questdb
+            module: questdb
+            image: questdb:6.5.4
+            docker_args: -p 38812:8812
+            wait_port: 38812
+            conf: |
+              DB_SWITCH=QuestDB
+              HOST=127.0.0.1
+              PORT=38812
+              USERNAME=admin
+              PASSWORD=quest
+              DB_NAME=test
+
+          - name: timescaledb
+            module: timescaledb
+            image: timescale/timescaledb:latest-pg16
+            docker_args: -p 35432:5432 -e POSTGRES_PASSWORD=postgres
+            wait_port: 35432
+            conf: |
+              DB_SWITCH=TimescaleDB
+              HOST=127.0.0.1
+              PORT=35432
+              USERNAME=postgres
+              PASSWORD=postgres
+              DB_NAME=test
+
+          - name: victoriametrics
+            module: victoriametrics
+            image: victoriametrics/victoria-metrics:latest
+            docker_args: -p 38428:8428
+            wait_port: 38428
+            conf: |
+              DB_SWITCH=VictoriaMetrics
+              HOST=127.0.0.1
+              PORT=38428
+              DB_NAME=test
+
+          - name: mssqlserver
+            module: mssqlserver
+            image: mcr.microsoft.com/mssql/server:2022-latest
+            docker_args: >-
+              -p 31433:1433
+              -e ACCEPT_EULA=Y
+              -e MSSQL_SA_PASSWORD=Benchmark!Passw0rd
+            wait_port: 31433
+            # 模块连默认库 test，镜像启动后先建库；实例初始化比端口监听慢，这里重试。
+            setup_cmd: |
+              sqlcmd_bin=/opt/mssql-tools18/bin/sqlcmd
+              docker exec "$CONTAINER" test -x "$sqlcmd_bin" || sqlcmd_bin=/opt/mssql-tools/bin/sqlcmd
+              for i in $(seq 1 30); do
+                if docker exec "$CONTAINER" "$sqlcmd_bin" -S localhost -U sa -P 'Benchmark!Passw0rd' -C \
+                  -Q "IF DB_ID('test') IS NULL CREATE DATABASE test"; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "SQL Server 建库失败" >&2
+              exit 1
+            conf: |
+              DB_SWITCH=MsSqlServer
+              HOST=127.0.0.1
+              PORT=31433
+              USERNAME=sa
+              PASSWORD=Benchmark!Passw0rd
+              DB_NAME=test
+
+          - name: dolphindb-3.0
+            module: dolphindb-3.0
+            image: dolphindb/dolphindb:v3.00.6
+            # 镜像自带社区版 license（2 核 8G），hostname 必须固定。
+            docker_args: >-
+              -p 38849:8848
+              --cpus=2
+              -m 8g
+              --hostname iot-benchmark-dolphindb
+            wait_port: 38849
+            conf: |
+              DB_SWITCH=DolphinDB-3-MTW
+              HOST=127.0.0.1
+              PORT=38849
+              USERNAME=admin
+              PASSWORD=123456
+              DB_NAME=test
+
+          - name: sqlite
+            module: sqlite
+            # 嵌入式库，不需要容器。
+            image: ""
+            docker_args: ""
+            wait_port: ""
+            conf: |
+              DB_SWITCH=SQLite
+              DB_NAME=test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Build ${{ matrix.module }}
+        run: mvn -B -pl "${{ matrix.module }}" -am package -DskipTests
+
+      - name: Smoke test
+        env:
+          MODULE: ${{ matrix.module }}
+          IMAGE: ${{ matrix.image }}
+          DOCKER_ARGS: ${{ matrix.docker_args }}
+          WAIT_PORT: ${{ matrix.wait_port }}
+          SETUP_CMD: ${{ matrix.setup_cmd }}
+          SMOKE_CONF: ${{ matrix.conf }}
+        run: bash .github/scripts/benchmark-smoke.sh
