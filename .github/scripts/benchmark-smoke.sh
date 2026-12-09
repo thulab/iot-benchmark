@@ -10,7 +10,12 @@
 #   READY_LOG       容器日志里出现即视为就绪的字符串（端口先于服务就绪的库用），可空
 #   SETUP_CMD       起库后、压测前执行的命令（应用层就绪探测、预建库），可空
 #   SETTLE_SECONDS  等端口/就绪后额外等待的秒数（就绪不可观测的库用），默认 0
-#   ALLOW_FAIL_OPS  该库已知不支持、允许失败的操作名，空格分隔，默认空
+#   FLUSH_CMD       两轮之间执行的命令（强制刷盘/提交），可空
+#   PASS_GAP_SECONDS 两轮之间的固定等待秒数，默认 3
+#   ALLOW_FAIL_OPS  该库已知不支持、允许失败的操作名，逗号或空格分隔，默认空
+#   EXPECT_OPS      第一轮期望的成功写入次数，默认 600（100 设备 × LOOP=6）
+#   EXPECT_POINTS   第一轮期望的成功写入点数，默认 6000（× 10 传感器）
+#   REQUIRED_OPS    第二轮必须被执行到的查询操作名，默认 11 类（不含 SET_OPERATION）
 #   SMOKE_CONF      追加到 config.properties 的多行配置
 #
 # 退出码 0 表示冒烟通过；任何一项断言失败都返回 1，并把压测日志尾部打到 stdout。
@@ -29,7 +34,15 @@ READY_LOG="${READY_LOG:-}"
 SETUP_CMD="${SETUP_CMD:-}"
 SETTLE_SECONDS="${SETTLE_SECONDS:-0}"
 ALLOW_FAIL_OPS="${ALLOW_FAIL_OPS:-}"
+FLUSH_CMD="${FLUSH_CMD:-}"
+PASS_GAP_SECONDS="${PASS_GAP_SECONDS:-3}"
+SMOKE_START_TIME_NOW="${SMOKE_START_TIME_NOW:-0}"
+EXPECT_OPS="${EXPECT_OPS:-600}"
+EXPECT_POINTS="${EXPECT_POINTS:-6000}"
+REQUIRED_OPS="${REQUIRED_OPS:-PRECISE_POINT TIME_RANGE VALUE_RANGE AGG_RANGE AGG_VALUE AGG_RANGE_VALUE GROUP_BY LATEST_POINT RANGE_QUERY_DESC VALUE_RANGE_QUERY_DESC GROUP_BY_DESC}"
 SMOKE_CONF="${SMOKE_CONF:?SMOKE_CONF 必须设置}"
+# 逗号、Tab、换行都当成空格，避免 matrix 里写成 "A, B" 时匹配不上。
+ALLOW_FAIL_OPS_NORM="$(printf '%s' "${ALLOW_FAIL_OPS}" | tr ',\t\n' '   ' | tr -s ' ' | sed 's/^ *//;s/ *$//')"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK_DIR="$(mktemp -d)"
@@ -201,6 +214,12 @@ IS_DELETE_DATA=false
 TEST_DATA_PERSISTENCE=None
 BASECONF
   printf '\n# ---- CI 冒烟库专属项 ----\n%s\n' "${SMOKE_CONF}" >>"${WORK_DIR}/conf/config.properties"
+  # 有些库会丢弃过老的样本（VictoriaMetrics 默认只保留 1 个月），默认的 2022 年起始时间
+  # 写进去等于没写，第二轮自然查不到数据。
+  if [ "${SMOKE_START_TIME_NOW}" = "1" ]; then
+    printf '\n# ---- CI 冒烟：把起始时间设成当前时刻 ----\nSTART_TIME=%s\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" >>"${WORK_DIR}/conf/config.properties"
+  fi
 }
 
 run_benchmark() {
@@ -222,48 +241,91 @@ run_benchmark() {
 # 结果矩阵到延迟矩阵之间才是「操作 / 成功数 / 失败数」那张表，后面那张延迟矩阵同样有
 # 以操作名开头的行，按行首匹配会把百分位数字误当成失败数。
 matrix_rows() {
-  awk '/Result Matrix/{f=1; next} /Latency \(ms\) Matrix/{f=0} f && /^[A-Z][A-Z0-9_]* / {print}' "$1"
+  awk '/Result Matrix/{f=1; next} /Latency \(ms\) Matrix/{f=0} f' "$1" |
+    awk 'NF >= 5 && $1 ~ /^[A-Z][A-Z0-9_]*$/ {print}'
 }
 
-# 校验：每行失败数必须为 0（ALLOW_FAIL_OPS 里的操作除外）；要求里可选要求 INGESTION 确实写成功。
+# 校验结果矩阵。
+#   write：必须真的写入，且成功操作数与点数和规模吻合；
+#   query：每类查询都必须至少执行过一次，且至少有一条查询真的返回了数据。
 assert_matrix() {
-  local label="$1" logfile="$2" require_ingestion="$3"
-  local rows row op ok_op ok_point fail_op fail_point count=0 failed=0
+  local label="$1" logfile="$2" mode="$3"
+  local rows row op ok_op ok_point fail_op fail_point field
+  local count=0 failed=0 attempted=" " query_points=0 ingestion_seen=0
+  local ingestion_ops="" ingestion_points=""
+
   rows="$(matrix_rows "${logfile}" || true)"
   if [ -z "${rows}" ]; then
     log "ERROR: ${label} 日志里没有结果矩阵"
     exit 1
   fi
+
   log "${label} 操作矩阵（okOp / okPoint / failOp / failPoint）："
   while IFS= read -r row; do
-    count=$((count + 1))
     read -r op ok_op ok_point fail_op fail_point _ <<<"${row}" || true
     printf '  %-24s %-8s %-10s %-8s %s\n' "${op}" "${ok_op}" "${ok_point}" "${fail_op}" "${fail_point}"
-    case "${ok_op}${ok_point}${fail_op}${fail_point}" in
-      *[!0-9]*) log "ERROR: ${label} 矩阵字段不是整数：'${row}'"; exit 1 ;;
-    esac
-    if [ "${fail_op}" -ne 0 ] || [ "${fail_point}" -ne 0 ]; then
-      case " ${ALLOW_FAIL_OPS} " in
-        *" ${op} "*) log "  允许失败（matrix 里声明该库不支持 ${op}）" ;;
-        *) log "ERROR: ${label} 操作 ${op} 失败（failOperation=${fail_op}, failPoint=${fail_point}）"; failed=1 ;;
-      esac
-    fi
-    if [ "${require_ingestion}" = "1" ] && [ "${op}" = "INGESTION" ]; then
-      if [ "${ok_point}" -le 0 ]; then
-        log "ERROR: ${label} 写入成功点数为 0"
+    # 每列单独校验：拼在一起时空串不含非数字，会被当成合法整数放过去。
+    for field in "${ok_op}" "${ok_point}" "${fail_op}" "${fail_point}"; do
+      if ! [[ "${field}" =~ ^[0-9]+$ ]]; then
+        log "ERROR: ${label} 矩阵字段不是整数：'${row}'"
         exit 1
       fi
+    done
+    count=$((count + 1))
+    if [ "$((ok_op + fail_op))" -gt 0 ]; then
+      attempted="${attempted}${op} "
+    fi
+    if [ "${fail_op}" -ne 0 ] || [ "${fail_point}" -ne 0 ]; then
+      case " ${ALLOW_FAIL_OPS_NORM} " in
+        *" ${op} "*) log "  允许失败（matrix 里声明该库不支持 ${op}）" ;;
+        *)
+          log "ERROR: ${label} 操作 ${op} 失败（failOperation=${fail_op}, failPoint=${fail_point}）"
+          failed=1
+          ;;
+      esac
+    fi
+    if [ "${op}" = "INGESTION" ]; then
+      ingestion_seen=1
+      ingestion_ops="${ok_op}"
+      ingestion_points="${ok_point}"
+    elif ! case " ${ALLOW_FAIL_OPS_NORM} " in *" ${op} "*) true ;; *) false ;; esac; then
+      query_points=$((query_points + ok_point))
     fi
   done <<<"${rows}"
-  if [ "${failed}" -ne 0 ]; then
-    exit 1
+
+  if [ "${mode}" = "write" ]; then
+    if [ "${ingestion_seen}" -ne 1 ]; then
+      log "ERROR: ${label} 结果矩阵里没有 INGESTION 行"
+      exit 1
+    fi
+    if [ "${ingestion_ops}" -ne "${EXPECT_OPS}" ] || [ "${ingestion_points}" -ne "${EXPECT_POINTS}" ]; then
+      log "ERROR: ${label} 写入规模不符：期望 ${EXPECT_OPS} 次 / ${EXPECT_POINTS} 点，实际 ${ingestion_ops} 次 / ${ingestion_points} 点"
+      failed=1
+    fi
+  else
+    local missing=""
+    for op in ${REQUIRED_OPS}; do
+      case " ${attempted} " in
+        *" ${op} "*) ;;
+        *) missing="${missing} ${op}" ;;
+      esac
+    done
+    if [ -n "${missing}" ]; then
+      log "ERROR: ${label} 这些操作一次都没执行：${missing}"
+      failed=1
+    fi
+    # 只校验「没有失败」不够：查询全部返回空结果同样是假通过。
+    if [ "${query_points}" -le 0 ]; then
+      log "ERROR: ${label} 所有查询的成功点数都是 0，第二轮很可能查到了空结果"
+      failed=1
+    fi
   fi
-  if [ "${require_ingestion}" = "1" ] && ! grep -qE '^INGESTION ' <<<"${rows}"; then
-    log "ERROR: ${label} 结果矩阵里没有 INGESTION 行"
-    exit 1
-  fi
+
   if [ "${count}" -lt 8 ]; then
     log "ERROR: ${label} 结果矩阵只有 ${count} 行，覆盖的操作太少"
+    failed=1
+  fi
+  if [ "${failed}" -ne 0 ]; then
     exit 1
   fi
 }
@@ -271,14 +333,22 @@ assert_matrix() {
 log "===== 第一轮：纯写入 ====="
 make_conf 6 "1:0:0:0:0:0:0:0:0:0:0:0:0" true
 run_benchmark write
-assert_matrix "纯写入" "${WORK_DIR}/benchmark-write.log" 1
+assert_matrix "纯写入" "${WORK_DIR}/benchmark-write.log" write
+
+# 两轮之间给库一点时间把第一轮的数据变成可查：VictoriaMetrics 有内存缓冲，
+# QuestDB 的 WAL 表也是异步应用，不等就会查到空集。
+if [ -n "${FLUSH_CMD}" ]; then
+  log "执行 FLUSH_CMD"
+  eval "${FLUSH_CMD}"
+fi
+sleep "${PASS_GAP_SECONDS}"
 
 # 第二轮只跑查询：再写一遍会和第一轮落在同一批主键上（START_TIME 固定），
-# 各库对重复主键的处理不一致（SQLite 直接报错、TimescaleDB 报 relation 冲突），
+# 各库对重复主键的处理不一致（SQLite 直接报 table 冲突、TimescaleDB 报 relation 冲突），
 # 与其冒着误报的风险，不如让第二轮只读第一轮写下的数据。
 log "===== 第二轮：11 类查询 ====="
 make_conf 24 "0:1:1:1:1:1:1:1:1:1:1:1:0" false
 run_benchmark mix
-assert_matrix "混合读写" "${WORK_DIR}/benchmark-mix.log" 0
+assert_matrix "查询" "${WORK_DIR}/benchmark-mix.log" query
 
-log "冒烟通过：写入正常，除豁免项外无失败"
+log "冒烟通过：写入规模吻合，查询全部执行且拿到数据，除豁免项外无失败"

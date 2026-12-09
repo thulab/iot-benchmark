@@ -1,7 +1,9 @@
 name: db-smoke-test
 
-# 每个受支持的数据库：起库 -> 用 iot-benchmark 打一轮纯写冒烟 -> 校验结果矩阵。
-# 断言口径：benchmark.sh 退出码 0、日志里有 Result Matrix、INGESTION 行写入成功点数 > 0 且失败数为 0。
+# 每个受支持的数据库：起库 -> 第一轮纯写 -> 第二轮只跑查询 -> 逐行校验结果矩阵。
+# 断言口径：第一轮写入次数/点数与规模吻合（100 设备 × 10 传感器 × LOOP），第二轮 11 类查询
+# 都至少执行过一次且整体查到数据，任一行 failOperation/failPoint 非 0 即红（matrix 里
+# allow_fail_ops 声明的已知不支持项除外）。脚本见 .github/scripts/benchmark-smoke.sh。
 on:
   pull_request:
     branches: [master]
@@ -10,8 +12,6 @@ on:
       - "*/src/main/**"
       - "*/src/assembly/**"
       - ".mvn/**"
-      - "mvnw"
-      - "mvnw.cmd"
       - "*/pom.xml"
       - "pom.xml"
       - "configuration/**"
@@ -270,6 +270,10 @@ jobs:
             wait_port: 18428
             # 模块没有实现按时间倒序的分组查询（query_range 缺 [range] 后缀直接 4xx），豁免该项。
             allow_fail_ops: GROUP_BY_DESC
+            # 默认只保留 1 个月，写 2022 年起始时间的数据会被直接丢弃，起始时间用当前时刻。
+            start_time_now: true
+            # 数据先落在内存缓冲里，两轮之间 force_flush 一次再查。
+            flush_cmd: curl -fsS "http://127.0.0.1:18428/internal/force_flush" >/dev/null || true
             # /health 返回 OK 才说明 vminsert/vmselect 已经起来。
             setup_cmd: |
               for i in $(seq 1 40); do
@@ -327,9 +331,10 @@ jobs:
               -m 8g
               --hostname iot-benchmark-dolphindb
             wait_port: 18849
-            # 8848 是 HTTP API 端口，实例初始化完成前就会监听，没有便宜的应用层探针，
-            # 用固定等待兜底；连不上时压测会直接失败，不会假通过。
-            settle_seconds: 45
+            # 8848 是 HTTP API 端口，实例初始化完成前就会监听；社区版 HTTP 接口要
+            # 先登录才能建会话，没有便宜且稳定的探针，用固定等待兜底。连不上时压测会
+            # 直接失败，不会假通过；等待时间按镜像冷启动实测取 60 秒。
+            settle_seconds: 60
             conf: |
               DB_SWITCH=DolphinDB-3-MTW
               HOST=127.0.0.1
@@ -396,6 +401,8 @@ jobs:
           SETUP_CMD: ${{ matrix.setup_cmd }}
           SETTLE_SECONDS: ${{ matrix.settle_seconds }}
           ALLOW_FAIL_OPS: ${{ matrix.allow_fail_ops }}
+          FLUSH_CMD: ${{ matrix.flush_cmd }}
+          SMOKE_START_TIME_NOW: ${{ matrix.start_time_now }}
           SMOKE_CONF: ${{ matrix.conf }}
         run: bash .github/scripts/benchmark-smoke.sh
 
