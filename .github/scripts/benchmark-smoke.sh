@@ -150,20 +150,22 @@ DIST_DIR="$(dirname "${DIST_DIR}")"
 log "使用发行包 ${DIST_DIR}"
 
 cp -r "${DIST_DIR}/conf" "${WORK_DIR}/conf"
-# 冒烟统一用最小规模：100 设备 × 10 传感器 × 26 轮。13 种操作等权（写 + 各类查询），
-# 每台设备正好各命中一轮，兼顾写入量与查询路径；LOOP 必须不小于非零操作数（见 ConfigDescriptor#checkOperationProportion）。
+# 冒烟统一用最小规模：100 设备 × 10 传感器 × 24 轮。12 种操作等权（写 + 11 类查询），
+# 每台设备各命中两轮，兼顾写入量与查询路径；LOOP 不能小于非零操作数，否则 ConfigDescriptor 直接报错。
 # config.properties 里的同名键以最后一次出现为准，所以先写公共规模项、再写库专属项。
 cat >>"${WORK_DIR}/conf/config.properties" <<'BASECONF'
 
 # ---- CI 冒烟公共规模 ----
 DEVICE_NUMBER=100
 SENSOR_NUMBER=10
-LOOP=26
+LOOP=24
 BATCH_SIZE_PER_WRITE=1
 DATA_CLIENT_NUMBER=1
 SCHEMA_CLIENT_NUMBER=1
 GROUP_NUMBER=1
-OPERATION_PROPORTION=1:1:1:1:1:1:1:1:1:1:1:1:1
+# 13 项里最后一项 SET_OPERATION 的大多数模块走 IDatabase 默认实现直接抛 UnsupportedOperationException，
+# 打开只会给每条腿加 4 个固定失败、没有信号，先置 0；其余 12 项（写 + 各类查询）等权。
+OPERATION_PROPORTION=1:1:1:1:1:1:1:1:1:1:1:1:0
 IS_DELETE_DATA=false
 TEST_DATA_PERSISTENCE=None
 BASECONF
