@@ -140,6 +140,10 @@ jobs:
               ln -sf "$(cd /tmp/tdlibs && ls libtaos.so.3.* | head -1)" /tmp/tdlibs/libtaos.so
               ln -sf "$(cd /tmp/tdlibs && ls libtaosnative.so.3.* | head -1)" /tmp/tdlibs/libtaosnative.so
               echo "LD_LIBRARY_PATH=/tmp/tdlibs" >> "$GITHUB_ENV"
+              # libtaos 的 ELF 头要求可执行栈，新内核/glibc 会拒绝（cannot enable
+              # executable stack ... Invalid argument），清掉这个标记后才能加载。
+              sudo apt-get install -y -qq execstack >/dev/null 2>&1 || true
+              sudo execstack --clear-execstack /tmp/tdlibs/*.so.* || true
               ls -lL /tmp/tdlibs | head
             diag_cmd: |
               export LD_LIBRARY_PATH=/tmp/tdlibs
