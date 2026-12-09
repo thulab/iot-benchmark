@@ -137,6 +137,21 @@ jobs:
               ln -sf libtaos.so.3.3.6.13 /tmp/TDengine-client-3.3.6.13/driver/libtaos.so
               echo "LD_LIBRARY_PATH=/tmp/TDengine-client-3.3.6.13/driver" >> "$GITHUB_ENV"
               ls -l /tmp/TDengine-client-3.3.6.13/driver
+            diag_cmd: |
+              cd "$GITHUB_WORKSPACE/tdengine-3.0/target/iot-benchmark-tdengine-3.0/iot-benchmark-tdengine-3.0"
+              cat > /tmp/Probe.java <<'EOF2'
+              import java.sql.*;
+              public class Probe {
+                public static void main(String[] a) throws Exception {
+                  Class.forName("com.taosdata.jdbc.TSDBDriver");
+                  try (Connection c = DriverManager.getConnection(
+                      "jdbc:TAOS://127.0.0.1:6030/?user=root&password=taosdata")) {
+                    System.out.println("connected: " + c);
+                  }
+                }
+              }
+              EOF2
+              javac -cp "lib/*" -d /tmp /tmp/Probe.java && java -cp "/tmp:lib/*" Probe
             # 6030 由 taosd 早期监听，mnode 起来之前建库会失败；用 6041 的 REST 探活。
             setup_cmd: |
               for i in $(seq 1 40); do
@@ -277,6 +292,10 @@ jobs:
       - name: 安装数据库客户端（按需）
         if: ${{ matrix.client_setup != '' }}
         run: ${{ matrix.client_setup }}
+
+      - name: 失败诊断（按需）
+        if: failure() && matrix.diag_cmd != ''
+        run: ${{ matrix.diag_cmd }}
 
       - name: Smoke test
         env:
