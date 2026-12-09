@@ -174,8 +174,18 @@ jobs:
           - name: questdb
             module: questdb
             image: questdb/questdb:6.5.4
-            docker_args: -p 38812:8812
+            docker_args: -p 38812:8812 -p 38900:9000
             wait_port: 38812
+            # 8812 的 PG 端口先于 HTTP 服务可用，用 9000 的 /exec 探活，避免首连 EOF。
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if curl -fsS -G "http://127.0.0.1:38900/exec" --data-urlencode "query=select 1" >/dev/null 2>&1; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "QuestDB 未就绪" >&2
+              exit 1
             conf: |
               DB_SWITCH=QuestDB
               HOST=127.0.0.1
@@ -293,10 +303,6 @@ jobs:
         if: ${{ matrix.client_setup != '' }}
         run: ${{ matrix.client_setup }}
 
-      - name: 失败诊断（按需）
-        if: failure() && matrix.diag_cmd != ''
-        run: ${{ matrix.diag_cmd }}
-
       - name: Smoke test
         env:
           MODULE: ${{ matrix.module }}
@@ -308,3 +314,8 @@ jobs:
           SETTLE_SECONDS: ${{ matrix.settle_seconds }}
           SMOKE_CONF: ${{ matrix.conf }}
         run: bash .github/scripts/benchmark-smoke.sh
+
+      - name: 失败诊断（按需）
+        if: failure() && matrix.diag_cmd != ''
+        run: ${{ matrix.diag_cmd }}
+
