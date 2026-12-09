@@ -70,6 +70,29 @@ trap cleanup EXIT
 # 1. 起被测库
 # ---------------------------------------------------------------------------
 if [ -n "${IMAGE}" ]; then
+  # runner 上偶发固定宿主端口已被占用（address already in use），占用时顺延到下一个空端口，
+  # 同时把端口改写进容器参数与冒烟配置，避免为了碰运气反复重跑整条腿。
+  if [ -n "${WAIT_PORT}" ]; then
+    FREE_PORT="$(python3 - "${WAIT_PORT}" <<'PYEOF'
+import socket, sys
+port = int(sys.argv[1])
+for candidate in range(port, port + 200):
+    with socket.socket() as sock:
+        try:
+            sock.bind(("127.0.0.1", candidate))
+        except OSError:
+            continue
+    print(candidate)
+    break
+PYEOF
+)"
+    if [ -n "${FREE_PORT}" ] && [ "${FREE_PORT}" != "${WAIT_PORT}" ]; then
+      log "宿主端口 ${WAIT_PORT} 被占用，改用 ${FREE_PORT}"
+      DOCKER_ARGS="${DOCKER_ARGS//${WAIT_PORT}/${FREE_PORT}}"
+      SMOKE_CONF="${SMOKE_CONF//${WAIT_PORT}/${FREE_PORT}}"
+      WAIT_PORT="${FREE_PORT}"
+    fi
+  fi
   log "启动容器 ${IMAGE}"
   docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
   # shellcheck disable=SC2086
