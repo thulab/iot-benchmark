@@ -250,7 +250,7 @@ jobs:
 
           - name: victoriametrics
             module: victoriametrics
-            image: victoriametrics/victoria-metrics:latest
+            image: victoriametrics/victoria-metrics:v1.158.0
             docker_args: -p 38428:8428
             wait_port: 38428
             conf: |
