@@ -133,14 +133,14 @@ jobs:
             client_setup: |
               mkdir -p /tmp/tdlibs
               docker create --name tdlibs "$IMAGE" >/dev/null
-              for f in libtaos.so.1 libtaosnative.so.1 libtaosws.so; do
-                docker cp "tdlibs:/usr/lib/$f" "/tmp/tdlibs/$f"
-              done
+              # 镜像里的 /usr/lib/libtaos.so.1 是指向 /usr/local/taos/driver 的软链，
+              # docker cp 会把这个悬空软链原样拷出来，所以直接拷真实驱动目录。
+              docker cp tdlibs:/usr/local/taos/driver/. /tmp/tdlibs/
               docker rm -f tdlibs >/dev/null
-              ln -sf libtaos.so.1 /tmp/tdlibs/libtaos.so
-              ln -sf libtaosnative.so.1 /tmp/tdlibs/libtaosnative.so
+              ln -sf "$(cd /tmp/tdlibs && ls libtaos.so.3.* | head -1)" /tmp/tdlibs/libtaos.so
+              ln -sf "$(cd /tmp/tdlibs && ls libtaosnative.so.3.* | head -1)" /tmp/tdlibs/libtaosnative.so
               echo "LD_LIBRARY_PATH=/tmp/tdlibs" >> "$GITHUB_ENV"
-              ls -l /tmp/tdlibs
+              ls -lL /tmp/tdlibs | head
             diag_cmd: |
               export LD_LIBRARY_PATH=/tmp/tdlibs
               cd "$GITHUB_WORKSPACE/tdengine-3.0/target/iot-benchmark-tdengine-3.0/iot-benchmark-tdengine-3.0"
