@@ -216,10 +216,12 @@ BASECONF
   printf '\n# ---- CI 冒烟库专属项 ----\n%s\n' "${SMOKE_CONF}" >>"${WORK_DIR}/conf/config.properties"
   # 有些库会丢弃过老的样本（VictoriaMetrics 默认只保留 1 个月），默认的 2022 年起始时间
   # 写进去等于没写，第二轮自然查不到数据。
-  if [ "${SMOKE_START_TIME_NOW}" = "1" ]; then
+  case "${SMOKE_START_TIME_NOW}" in
+  1 | true | yes)
     printf '\n# ---- CI 冒烟：把起始时间设成当前时刻 ----\nSTART_TIME=%s\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" >>"${WORK_DIR}/conf/config.properties"
-  fi
+    ;;
+  esac
 }
 
 run_benchmark() {
