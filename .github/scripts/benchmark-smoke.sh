@@ -206,13 +206,22 @@ if [ -z "${ROW}" ]; then
   exit 1
 fi
 
-field() { printf '%s' "${ROW}" | awk -v s="$1" '{printf "%s", substr($0, s, 25)}' | tr -d ' '; }
-OK_OP="$(field 26)"
-OK_POINT="$(field 51)"
-FAIL_OP="$(field 76)"
-FAIL_POINT="$(field 101)"
+field() { printf '%s' "$2" | awk -v s="$1" '{printf "%s", substr($0, s, 25)}' | tr -d ' '; }
+OK_OP="$(field 26 "${ROW}")"
+OK_POINT="$(field 51 "${ROW}")"
+FAIL_OP="$(field 76 "${ROW}")"
+FAIL_POINT="$(field 101 "${ROW}")"
 
 log "INGESTION okOperation=${OK_OP} okPoint=${OK_POINT} failOperation=${FAIL_OP} failPoint=${FAIL_POINT}"
+
+# 把整张操作矩阵回显到 CI 日志，从页面上就能看出这次实际覆盖了哪些操作、各自成败多少。
+log "操作矩阵（okOp / okPoint / failOp / failPoint）："
+while IFS= read -r row; do
+  printf '  %-14s %-7s %-9s %-7s %s\n' \
+    "$(printf '%s' "${row}" | awk '{print $1}')" \
+    "$(field 26 "${row}")" "$(field 51 "${row}")" \
+    "$(field 76 "${row}")" "$(field 101 "${row}")"
+done <<< "$(grep -E '^[A-Z][A-Z0-9_]* ' "${WORK_DIR}/benchmark.log" || true)"
 
 for value in "${OK_OP}" "${OK_POINT}" "${FAIL_OP}" "${FAIL_POINT}"; do
   case "${value}" in
