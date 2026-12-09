@@ -19,6 +19,9 @@ jobs:
   collect:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # release 与回写都必须落在 master 上：workflow_dispatch 可以选分支，
+    # 从其他分支触发时会构建该分支的提交却把记录写进 master，直接不跑
+    if: github.ref == 'refs/heads/master'
     outputs:
       date: ${{ steps.sys-info.outputs.date }}
       commit_id: ${{ steps.bm-info.outputs.commit_id }}
@@ -56,14 +59,20 @@ jobs:
       - name: decide whether to build
         id: decide
         env:
+          EVENT_NAME: ${{ github.event_name }}
           COMMIT_ID: ${{ steps.bm-info.outputs.commit_id }}
           LAST_COMMIT: ${{ steps.bm-info.outputs.last_commit }}
           COMMIT_USER: ${{ steps.bm-info.outputs.commit_user }}
         run: |
+          echo "event: $EVENT_NAME"
           echo "txt pid: $LAST_COMMIT"
           echo "res pid: $COMMIT_ID"
           echo "last commit user: $COMMIT_USER"
-          if [ "$COMMIT_ID" = "$LAST_COMMIT" ] || [ "$COMMIT_USER" = "github-actions[bot]" ]; then
+          # 手动触发是「我要重新打一次」，不该被判重挡住
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "manual dispatch, always build"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif [ "$COMMIT_ID" = "$LAST_COMMIT" ] || [ "$COMMIT_USER" = "github-actions[bot]" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -148,7 +157,16 @@ jobs:
           echo ${{ needs.collect.outputs.commit_id }} >> .github/release_history.txt
           git add .github/release_history.txt
           git commit -m "${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}"
-          # 构建期间 master 若前进过，先变基再推，避免非快进被拒
-          git pull --rebase origin master
-          git push origin HEAD:master
+          # 构建期间 master 若前进过，变基后再推；pull 与 push 之间仍可能被人抢先，
+          # 所以推失败就重新变基重试
+          for i in 1 2 3 4 5; do
+            if git push origin HEAD:master; then
+              echo "pushed on attempt $i"
+              exit 0
+            fi
+            echo "push rejected on attempt $i, rebasing"
+            git pull --rebase origin master
+          done
+          echo "push failed after 5 attempts"
+          exit 1
   #----end----
