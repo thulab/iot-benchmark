@@ -85,6 +85,16 @@ jobs:
               -e DOCKER_INFLUXDB_INIT_BUCKET=test
               -e DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=bench-token-12345
             wait_port: 38087
+            # 端口先于 HTTP 服务就绪，等 /health 返回 200 再压，否则首写 EOF。
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if curl -fsS http://127.0.0.1:38087/health >/dev/null 2>&1; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "InfluxDB 2.x 未就绪" >&2
+              exit 1
             conf: |
               DB_SWITCH=InfluxDB-2.x
               HOST=127.0.0.1
@@ -110,10 +120,12 @@ jobs:
           - name: tdengine-3.0
             module: tdengine-3.0
             image: tdengine/tdengine:3.3.6.13
-            # mnode 把 endpoint 报给客户端，bridge 端口映射下客户端回连失败，必须 host 网络。
+            # host 网络下 entrypoint 的 `taosd -C` 会卡住起不来，改端口映射；
+            # TAOS_FQDN=localhost 让 taosd 把 endpoint 报成 localhost:6030，客户端可从宿主回连。
             docker_args: >-
-              --network host
-              --hostname iot-benchmark-tdengine
+              -p 6030:6030
+              -p 6041:6041
+              -e TAOS_FQDN=localhost
               -e TDENGINE_REPLICA=1
             wait_port: 6030
             conf: |
