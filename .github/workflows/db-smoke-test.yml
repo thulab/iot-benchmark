@@ -198,6 +198,8 @@ jobs:
               USERNAME=root
               PASSWORD=taosdata
               DB_NAME=test
+              # 单节点容器只有 1 个 dnode，建库默认 REPLICA 3 会报 Out of dnodes。
+              TDENGINE_REPLICA=1
 
           - name: questdb
             module: questdb
