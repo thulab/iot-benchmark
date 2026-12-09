@@ -86,7 +86,9 @@ jobs:
             throw 'SQLite smoke benchmark did not report six successful writes'
           }
           $PSNativeCommandUseErrorActionPreference = $false
-          & $launcher -cf
+          Remove-Item (Join-Path $conf 'function.xml')
+          & $launcher -cf $conf
           if ($LASTEXITCODE -eq 0) {
-            throw 'The launcher returned success for a missing configuration argument'
+            throw 'The launcher returned success when Java failed to load function.xml'
           }
+          exit 0
