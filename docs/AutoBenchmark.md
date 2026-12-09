@@ -36,6 +36,7 @@ According to the current code:
 4. Both launchers require a configuration directory that contains `config.properties`. The All-in-One distribution reads `DB_SWITCH` using Java properties syntax.
 5. The Java process is started with `-Dlogback.configurationFile=${benchmark_conf}/logback.xml`.
 6. The current script also forces `-Duser.timezone=GMT+8`.
+7. An All-in-One process supports one client version per IoTDB or DolphinDB family. Use matching versions on both targets in a double-write configuration.
 
 Example:
 

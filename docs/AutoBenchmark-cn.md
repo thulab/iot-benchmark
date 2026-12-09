@@ -36,6 +36,7 @@ configuration/
 4. 两种启动脚本都要求配置目录内存在 `config.properties`。All-in-One 发行包按 Java properties 语法读取 `DB_SWITCH`。
 5. Java 进程会以 `-Dlogback.configurationFile=${benchmark_conf}/logback.xml` 启动。
 6. 当前脚本还会固定传入 `-Duser.timezone=GMT+8`。
+7. All-in-One 进程对 IoTDB 和 DolphinDB 各支持一个客户端版本。双写同类数据库时，两侧需选择相同版本。
 
 例如：
 

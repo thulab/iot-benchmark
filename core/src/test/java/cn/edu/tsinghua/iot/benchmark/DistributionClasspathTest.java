@@ -28,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 
 public class DistributionClasspathTest {
   @Rule public TemporaryFolder folder = new TemporaryFolder();
@@ -50,5 +51,19 @@ public class DistributionClasspathTest {
             libs.resolve("core") + File.separator + "*",
             conf.toString()),
         DistributionClasspath.databaseClasspath(conf, libs));
+  }
+
+  @Test
+  public void classpathRejectsConflictingIoTDBClientVersions() throws Exception {
+    Path conf = folder.newFolder("conf").toPath();
+    Path libs = folder.newFolder("libs").toPath();
+    Files.createDirectory(libs.resolve("iotdb-2.0"));
+    Files.createDirectory(libs.resolve("iotdb-1.3"));
+    Files.writeString(
+        conf.resolve("config.properties"),
+        "DB_SWITCH=IoTDB-200-SESSION_BY_TABLET\nIS_DOUBLE_WRITE=true\n"
+            + "ANOTHER_DB_SWITCH=IoTDB-130-SESSION_BY_TABLET\n");
+    assertThrows(
+        IllegalArgumentException.class, () -> DistributionClasspath.databaseClasspath(conf, libs));
   }
 }

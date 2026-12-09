@@ -78,7 +78,15 @@ jobs:
           CSV_OUTPUT=false
           '@ | Set-Content -Encoding ascii (Join-Path $conf 'config.properties')
           Set-Location $env:RUNNER_TEMP
-          & (Join-Path $package 'benchmark.bat') -cf $conf
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path launcher_smoke.db)) {
-            throw 'SQLite smoke benchmark did not complete successfully'
+          $launcher = Join-Path $package 'benchmark.bat'
+          $output = & $launcher -cf $conf
+          $output | Write-Output
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path launcher_smoke.db) -or
+              !($output -match '^INGESTION\s+3\s+6\s+0\s+0\s')) {
+            throw 'SQLite smoke benchmark did not report six successful writes'
+          }
+          $PSNativeCommandUseErrorActionPreference = $false
+          & $launcher -cf
+          if ($LASTEXITCODE -eq 0) {
+            throw 'The launcher returned success for a missing configuration argument'
           }

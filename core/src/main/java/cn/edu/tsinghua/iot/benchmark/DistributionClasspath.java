@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iot.benchmark;
 
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBSwitch;
+import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBType;
 
 import java.io.File;
 import java.io.IOException;
@@ -55,17 +56,26 @@ public final class DistributionClasspath {
     }
     String defaultSwitch = new DBConfig().getDB_SWITCH().toString();
     Set<String> entries = new LinkedHashSet<>();
-    addModule(settings.getProperty("DB_SWITCH", defaultSwitch), libDirectory, entries);
+    DBSwitch primary = DBSwitch.getDBType(settings.getProperty("DB_SWITCH", defaultSwitch));
+    addModule(primary, libDirectory, entries);
     if (Boolean.parseBoolean(settings.getProperty("IS_DOUBLE_WRITE"))) {
-      addModule(settings.getProperty("ANOTHER_DB_SWITCH", defaultSwitch), libDirectory, entries);
+      DBSwitch secondary =
+          DBSwitch.getDBType(settings.getProperty("ANOTHER_DB_SWITCH", defaultSwitch));
+      DBType type = primary.getType();
+      if (type == secondary.getType()
+          && (type == DBType.IoTDB || type == DBType.DolphinDB)
+          && primary.getVersion() != secondary.getVersion()) {
+        throw new IllegalArgumentException(
+            "All-in-One cannot load different " + type + " client versions in a single process");
+      }
+      addModule(secondary, libDirectory, entries);
     }
     entries.add(libDirectory.resolve("core") + File.separator + "*");
     entries.add(configDirectory.toString());
     return String.join(File.pathSeparator, entries);
   }
 
-  private static void addModule(String value, Path libDirectory, Set<String> entries) {
-    DBSwitch mode = DBSwitch.getDBType(value);
+  private static void addModule(DBSwitch mode, Path libDirectory, Set<String> entries) {
     String module =
         switch (mode) {
           case DB_IOT_200_REST,
