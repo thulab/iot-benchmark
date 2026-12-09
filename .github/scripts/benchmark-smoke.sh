@@ -147,7 +147,8 @@ DIST_DIR="$(dirname "${DIST_DIR}")"
 log "使用发行包 ${DIST_DIR}"
 
 cp -r "${DIST_DIR}/conf" "${WORK_DIR}/conf"
-# 冒烟统一用最小规模：100 设备 × 10 传感器 × 10 轮 ≈ 1 万点纯写，几十秒内跑完。
+# 冒烟统一用最小规模：100 设备 × 10 传感器 × 10 轮，13 种操作等权（写、各类查询），
+# 每台设备每轮命中一种，兼顾写入量与查询路径，几十秒内跑完。
 # config.properties 里的同名键以最后一次出现为准，所以先写公共规模项、再写库专属项。
 cat >>"${WORK_DIR}/conf/config.properties" <<'BASECONF'
 
@@ -159,7 +160,7 @@ BATCH_SIZE_PER_WRITE=1
 DATA_CLIENT_NUMBER=1
 SCHEMA_CLIENT_NUMBER=1
 GROUP_NUMBER=1
-OPERATION_PROPORTION=1:0:0:0:0:0:0:0:0:0:0:0:0
+OPERATION_PROPORTION=1:1:1:1:1:1:1:1:1:1:1:1:1
 IS_DELETE_DATA=false
 TEST_DATA_PERSISTENCE=None
 BASECONF
