@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iot.benchmark.measurement.persistence.csv;
 
 import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.conf.ConfigDescriptor;
-import cn.edu.tsinghua.iot.benchmark.conf.Constants;
 import cn.edu.tsinghua.iot.benchmark.constant.ThreadName;
 import cn.edu.tsinghua.iot.benchmark.measurement.enums.SystemMetrics;
 import cn.edu.tsinghua.iot.benchmark.measurement.persistence.TestDataPersistence;
@@ -31,11 +30,12 @@ import cn.edu.tsinghua.iot.benchmark.utils.ZipUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.Collections;
 import java.util.Map;
@@ -84,9 +84,7 @@ public class CSVRecorder extends TestDataPersistence {
   static FileWriter serverInfoWriter = null;
   static FileWriter confWriter = null;
   static FileWriter finalResultWriter = null;
-  static String confDir;
-  static String dataDir;
-  static String csvDir;
+  private static final String csvDir = Path.of("data", "csv").toString();
 
   private static final String THREE = ",%s,%s\n";
   private static final String FOUR = ",%s,%s,%s\n";
@@ -102,22 +100,8 @@ public class CSVRecorder extends TestDataPersistence {
     localName = localName.replace("-", "_");
     localName = localName.replace(".", "_");
 
-    confDir = System.getProperty(Constants.BENCHMARK_CONF) + "/config.properties";
-    dataDir = confDir.substring(0, confDir.length() - 23) + "/data";
-    csvDir = dataDir + "/csv";
-    File dataFile = new File(dataDir);
-    File csvFile = new File(csvDir);
-    if (!dataFile.exists()) {
-      if (!dataFile.mkdir()) {
-        LOGGER.error("can't create dir");
-      }
-    }
-    if (!csvFile.exists()) {
-      if (!csvFile.mkdir()) {
-        LOGGER.error("can't create dir");
-      }
-    }
     try {
+      Files.createDirectories(Path.of(csvDir));
       if (!isRecordConfig.get()) {
         confWriter = new FileWriter(csvDir + "/" + projectID + "_CONF.csv", true);
         projectWriterName = csvDir + "/" + projectID + "_DETAIL.csv";
@@ -131,8 +115,12 @@ public class CSVRecorder extends TestDataPersistence {
         if (confWriter != null) {
           confWriter.close();
         }
-        finalResultWriter.close();
-        projectWriter.close();
+        if (finalResultWriter != null) {
+          finalResultWriter.close();
+        }
+        if (projectWriter != null) {
+          projectWriter.close();
+        }
         if (serverInfoWriter != null) {
           serverInfoWriter.close();
         }

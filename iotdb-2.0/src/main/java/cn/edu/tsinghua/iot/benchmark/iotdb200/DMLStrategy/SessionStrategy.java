@@ -54,6 +54,7 @@ import org.apache.tsfile.write.schema.MeasurementSchema;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -266,7 +267,7 @@ public class SessionStrategy extends DMLStrategy {
       }
       batch.next();
       // Switch to the device in the next batch  e.g. root.group_1.d_1
-      deviceId = IoTDBUtils.getDevicePath(batch.getDeviceSchema(), IoTDB.ROOT_SERIES_NAME);
+      deviceId = iotdb.getInsertTargetName(batch.getDeviceSchema());
     }
     task =
         service.submit(
@@ -310,14 +311,16 @@ public class SessionStrategy extends DMLStrategy {
 
   @Override
   public long executeQueryAndGetStatusImpl(
-      String executeSQL, Operation operation, AtomicBoolean isOk, List<List<Object>> records) {
+      String executeSQL, Operation operation, AtomicBoolean isOk, List<List<Object>> records)
+      throws SQLException {
     AtomicLong queryResultPointNum = new AtomicLong();
     AtomicInteger line = new AtomicInteger();
     task =
         service.submit(
             () -> {
-              try {
-                SessionDataSet sessionDataSet = sessionManager.executeQueryStatement(executeSQL);
+              try (SessionDataSet sessionDataSet =
+                  sessionManager.executeQueryStatement(
+                      executeSQL, config.getREAD_OPERATION_TIMEOUT_MS())) {
                 if (config.isIS_COMPARISON()) {
                   while (sessionDataSet.hasNext()) {
                     RowRecord rowRecord = sessionDataSet.next();
@@ -352,8 +355,7 @@ public class SessionStrategy extends DMLStrategy {
                     line.getAndIncrement();
                   }
                 }
-                sessionDataSet.close();
-              } catch (StatementExecutionException | IoTDBConnectionException e) {
+              } catch (TsdbException | StatementExecutionException | IoTDBConnectionException e) {
                 LOGGER.error("exception occurred when execute query={}", executeSQL, e);
                 isOk.set(false);
               }
@@ -371,9 +373,13 @@ public class SessionStrategy extends DMLStrategy {
             });
     try {
       task.get(config.getREAD_OPERATION_TIMEOUT_MS(), TimeUnit.MILLISECONDS);
-    } catch (InterruptedException | ExecutionException | TimeoutException e) {
+    } catch (InterruptedException e) {
       task.cancel(true);
-      return queryResultPointNum.get();
+      Thread.currentThread().interrupt();
+      throw new SQLException("IoTDB session query was interrupted", e);
+    } catch (ExecutionException | TimeoutException e) {
+      task.cancel(true);
+      throw new SQLException("IoTDB session query did not complete", e);
     }
     return queryResultPointNum.get();
   }
@@ -391,7 +397,7 @@ public class SessionStrategy extends DMLStrategy {
         for (int i = 0; i < values.size(); i++) {
           String value = iotdb.getValue(rowRecord, i);
           String target = String.valueOf(values.get(i));
-          if (!value.equals(target)) {
+          if (!Objects.equals(value, target)) {
             LOGGER.error("Using SQL: " + sql + ",Expected:" + value + " but was: " + target);
           } else {
             point++;
@@ -471,26 +477,22 @@ public class SessionStrategy extends DMLStrategy {
   }
 
   @Override
-  public void cleanup() {
+  public void cleanup() throws TsdbException {
     try {
       iotdb.sessionCleanupImpl(sessionManager);
-    } catch (IoTDBConnectionException e) {
-      LOGGER.warn("Failed to connect to IoTDB:" + e.getMessage());
-    } catch (StatementExecutionException e) {
-      LOGGER.warn("Failed to execute statement:" + e.getMessage());
+    } catch (IoTDBConnectionException | StatementExecutionException | IllegalArgumentException e) {
+      throw new TsdbException("IoTDB session cleanup failed", e);
     }
   }
 
   @Override
   public void close() throws TsdbException {
-    try {
-      if (sessionManager != null) {
-        sessionManager.close();
-      }
-    } finally {
-      if (service != null) {
-        service.shutdown();
-      }
+    if (task != null) {
+      task.cancel(true);
     }
+    if (service != null) {
+      service.shutdownNow();
+    }
+    sessionManager.close();
   }
 }

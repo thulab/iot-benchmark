@@ -23,17 +23,16 @@ import cn.edu.tsinghua.iot.benchmark.conf.Constants;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
-import cn.edu.tsinghua.iot.benchmark.utils.FileUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
-import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -44,28 +43,23 @@ public class CSVSchemaWriter extends SchemaWriter {
   @Override
   public boolean writeSchema(List<DeviceSchema> deviceSchemaList) {
     try {
-      // process target
       Path path = Paths.get(config.getFILE_PATH());
-      if (Files.isDirectory(path)) {
-        try (Stream<Path> walk = Files.walk(path)) {
-          walk.sorted(Comparator.reverseOrder())
-              .forEach(
-                  subPath -> {
-                    try {
-                      Files.delete(subPath);
-                    } catch (IOException e) {
-                      LOGGER.error("Failed to delete {}", subPath, e);
-                    }
-                  });
+      if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+        if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+          LOGGER.error("FILE_PATH must be a new or empty directory: {}", path);
+          return false;
+        }
+        try (Stream<Path> entries = Files.list(path)) {
+          if (entries.findAny().isPresent()) {
+            LOGGER.error("FILE_PATH must be a new or empty directory: {}", path);
+            return false;
+          }
         }
       } else {
-        Files.deleteIfExists(path);
+        Files.createDirectories(path);
       }
-      Files.createDirectories(path);
 
-      LOGGER.info("Finish record schema.");
-
-      Path schemaPath = Paths.get(FileUtils.union(config.getFILE_PATH(), Constants.SCHEMA_PATH));
+      Path schemaPath = path.resolve(Constants.SCHEMA_PATH);
       Files.createFile(schemaPath);
       for (DeviceSchema deviceSchema : deviceSchemaList) {
         for (Sensor sensor : deviceSchema.getSensors()) {
@@ -75,7 +69,7 @@ public class CSVSchemaWriter extends SchemaWriter {
         }
       }
 
-      Path infoPath = Paths.get(FileUtils.union(config.getFILE_PATH(), Constants.INFO_PATH));
+      Path infoPath = path.resolve(Constants.INFO_PATH);
       Files.createFile(infoPath);
       Files.write(
           infoPath, config.toInfoText().getBytes(StandardCharsets.UTF_8), StandardOpenOption.WRITE);

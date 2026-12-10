@@ -27,8 +27,9 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.IOException;
-import java.lang.reflect.Method;
-import java.util.LinkedHashMap;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
@@ -54,21 +55,22 @@ public class RealMetaDataSchemaTest extends BenchmarkTestBase {
   }
 
   @Test
-  public void getAllFilesKeysEachDataFileByDeviceDirAndSkipsMetadata() throws Exception {
+  public void getAllFilesKeepsAllOrderedDeviceFilesAndSkipsMetadata() throws Exception {
     File d0 = writeDeviceFile("d_0");
     File d1 = writeDeviceFile("d_1");
+    File d0Last = new File(d0.getParentFile(), "BigBatch_10.csv");
+    File d0Next = new File(d0.getParentFile(), "BigBatch_2.csv");
+    assertTrue(d0Last.createNewFile());
+    assertTrue(d0Next.createNewFile());
     // Metadata files live at the data-set root and must not be mistaken for device data files.
     assertTrue(new File(folder.getRoot(), Constants.SCHEMA_PATH).createNewFile());
     assertTrue(new File(folder.getRoot(), Constants.INFO_PATH).createNewFile());
 
-    Method getAllFiles =
-        RealMetaDataSchema.class.getDeclaredMethod("getAllFiles", String.class, Map.class);
-    getAllFiles.setAccessible(true);
-    Map<String, String> files = new LinkedHashMap<>();
-    getAllFiles.invoke(null, folder.getRoot().getAbsolutePath(), files);
-
-    assertEquals("only the two device files are mapped", 2, files.size());
-    assertEquals(d0.getAbsolutePath(), files.get("d_0"));
-    assertEquals(d1.getAbsolutePath(), files.get("d_1"));
+    Map<String, List<String>> files = RealMetaDataSchema.getAllFiles(folder.getRoot().toPath());
+    assertEquals(2, files.size());
+    assertEquals(
+        Arrays.asList(d0.getAbsolutePath(), d0Next.getAbsolutePath(), d0Last.getAbsolutePath()),
+        files.get("d_0"));
+    assertEquals(Collections.singletonList(d1.getAbsolutePath()), files.get("d_1"));
   }
 }

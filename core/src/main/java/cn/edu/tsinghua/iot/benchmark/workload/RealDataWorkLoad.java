@@ -23,20 +23,22 @@ import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
 import cn.edu.tsinghua.iot.benchmark.exception.WorkloadException;
 import cn.edu.tsinghua.iot.benchmark.source.DataReader;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
+import java.io.Closeable;
+import java.io.IOException;
 import java.util.List;
 
-public class RealDataWorkLoad extends DataWorkLoad {
+public class RealDataWorkLoad extends DataWorkLoad implements Closeable {
 
-  private static final Logger LOGGER = LoggerFactory.getLogger(RealDataWorkLoad.class);
-  private DataReader dataReader;
+  private final DataReader dataReader;
   private final long batchNumber;
 
   public RealDataWorkLoad(List<String> files) {
     dataReader = DataReader.getInstance(files);
-    batchNumber = (long) files.size() * config.getBIG_BATCH_SIZE();
+    batchNumber =
+        config.isIS_COPY_MODE() && !files.isEmpty()
+            ? config.getLOOP()
+            : (long) files.size() * config.getBIG_BATCH_SIZE();
   }
 
   @Override
@@ -52,6 +54,11 @@ public class RealDataWorkLoad extends DataWorkLoad {
     } else {
       return null;
     }
+  }
+
+  @Override
+  public void close() throws IOException {
+    dataReader.close();
   }
 
   @Override

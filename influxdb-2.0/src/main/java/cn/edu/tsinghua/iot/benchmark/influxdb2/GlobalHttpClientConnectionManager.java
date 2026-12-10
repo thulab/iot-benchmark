@@ -17,7 +17,7 @@ public class GlobalHttpClientConnectionManager {
   }
 
   private static CloseableHttpClient client =
-      HttpClients.custom().setConnectionManager(manager).build();
+      HttpClients.custom().setConnectionManager(manager).disableRedirectHandling().build();
 
   private static PoolingHttpClientConnectionManager getManager() {
     return manager;

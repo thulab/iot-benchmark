@@ -39,7 +39,7 @@ public class RealDataSetQueryClient extends RealBaseClient {
   /** Do Operations */
   @Override
   protected void doTest() {
-    while (true) {
+    while (!isStop.get()) {
       try {
         IBatch batch = dataWorkLoad.getOneBatch();
         if (batch == null) {
@@ -50,7 +50,7 @@ public class RealDataSetQueryClient extends RealBaseClient {
           start = System.currentTimeMillis();
         }
         VerificationQuery verificationQuery = queryWorkLoad.getVerifiedQuery(batch);
-        dbWrapper.verificationQuery(verificationQuery);
+        recordVerificationStatus(dbWrapper.verificationQuery(verificationQuery));
         taskProgress.incrementLoopIndex();
         if (isStop.get()) {
           break;
@@ -73,7 +73,7 @@ public class RealDataSetQueryClient extends RealBaseClient {
           }
         }
       } catch (Exception e) {
-        LOGGER.error("Failed to query one batch data because ", e);
+        throw new IllegalStateException("Dataset replay failed", e);
       }
     }
   }

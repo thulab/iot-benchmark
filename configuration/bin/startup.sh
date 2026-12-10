@@ -18,175 +18,86 @@
 # under the License.
 #
 
-# Maximum heap size
-#MAX_HEAP_SIZE="2G"
-# Minimum heap size
-#HEAP_NEWSIZE="2G"
-
 show_help() {
-  echo "usage: benchmark.sh [-cf configuration_file] [-heapsize HEAP_SIZE] [-maxheapsize MAX_HEAP_SIZE]"
-  echo " -h           Show help."
-  echo " -cf          Specify configuration file."
-  echo " -heapsize    Specify HEAP_SIZE."
-  echo " -maxheapsize Specify MAX_HEAP_SIZE."
-  echo "example: ./benchmark.sh -cf conf -heapsize 1G -maxheapsize 2G"
+  echo "Usage: benchmark.sh [-cf configuration_directory] [-heapsize HEAP_SIZE] [-maxheapsize MAX_HEAP_SIZE]"
 }
 
 while [[ $# -gt 0 ]]; do
-  key="$1"
-  case $key in
+  case "$1" in
     -h|--help)
       show_help
       exit 0
       ;;
-    -cf)
-      benchmark_conf="$2"
-      shift
-      shift
-      ;;
-    -maxheapsize)
-      MAX_HEAP_SIZE="$2"
-      shift
-      shift
-      ;;
-    -heapsize)
-      HEAP_NEWSIZE="$2"
-      shift
-      shift
+    -cf|-heapsize|-maxheapsize)
+      if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+        echo "$1 requires a value." >&2
+        exit 1
+      fi
+      case "$1" in
+        -cf) benchmark_conf="$2" ;;
+        -heapsize) HEAP_NEWSIZE="$2" ;;
+        -maxheapsize) MAX_HEAP_SIZE="$2" ;;
+      esac
+      shift 2
       ;;
     *)
-      echo "unknown: $key"
+      echo "Unknown argument: $1" >&2
       exit 1
       ;;
   esac
 done
 
-# check java
-if [ -n "$JAVA_HOME" ]; then
-    for java in "$JAVA_HOME"/bin/java "$JAVA_HOME"/bin/amd64/java; do
-        if [ -x "$java" ]; then
-            JAVA="$java"
-            break
-        fi
-    done
+if [[ -n "$JAVA_HOME" ]]; then
+  JAVA=""
+  for java in "$JAVA_HOME"/bin/java "$JAVA_HOME"/bin/amd64/java; do
+    if [[ -x "$java" ]]; then
+      JAVA="$java"
+      break
+    fi
+  done
 else
-    JAVA=java
+  JAVA="$(command -v java)"
+fi
+if [[ -z "$JAVA" ]]; then
+  echo "Unable to find java executable. Check JAVA_HOME and PATH." >&2
+  exit 1
 fi
 
-if [ -z $JAVA ] ; then
-    echo Unable to find java executable. Check JAVA_HOME and PATH environment variables.  > /dev/stderr
-    exit 1;
+if [[ -z "${BENCHMARK_HOME}" ]]; then
+  BENCHMARK_HOME="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
+  export BENCHMARK_HOME
+fi
+benchmark_conf="${benchmark_conf:-${BENCHMARK_HOME}/conf}"
+if [[ ! -f "${benchmark_conf}/config.properties" ]]; then
+  echo "Configuration file not found: ${benchmark_conf}/config.properties" >&2
+  exit 1
 fi
 
-# check BENCHMARK_HOME
-if [ -z "${BENCHMARK_HOME}" ]; then
-  export BENCHMARK_HOME="$(cd "$(dirname "$0")/.." && pwd)"
-fi
-
-# check $benchmark_conf
-if [ -z "${benchmark_conf}" ] ; then
-  benchmark_conf=${BENCHMARK_HOME}/conf
-else
-  benchmark_conf="$(cd "$(dirname "$benchmark_conf")" && pwd)/$(basename "$benchmark_conf")"
-  if [ ! -e "$benchmark_conf" ]; then
-    echo "The file $benchmark_conf does not exist."
-    exit 1
-  fi
-fi
-echo Using configuration file: "${benchmark_conf}"
-
-# set MAIN_CLASS
-MAIN_CLASS=cn.edu.tsinghua.iot.benchmark.App
-# set CLASSPATH
-# all-in-one 布局（存在 lib/core 目录）时：
-#   先加载 DB_SWITCH 对应的专属目录 lib/<db>，再加载 lib/core，
-#   保证各模块优先使用自己版本的同名依赖；FakeDB/SelfCheck 仅用 lib/core。
-#   用 classpath 通配符（lib/<dir>/*）由 java 自行展开 jar；
-#   Windows（Git Bash/MSYS）下路径转 C:/ 形式、分隔符用分号，Linux/macOS 用冒号。
-# 旧布局（lib 直接放 jar）保持原行为。
-CLASSPATH=""
-case "$(uname -s 2>/dev/null)" in
+case "$(uname -s)" in
   MINGW*|MSYS*)
     CP_SEP=";"
+    CP_HOME="$(cd "${BENCHMARK_HOME}" && pwd -W)" || exit 1
+    benchmark_conf="$(cd "${benchmark_conf}" && pwd -W)" || exit 1
     ;;
   *)
     CP_SEP=":"
+    CP_HOME="${BENCHMARK_HOME}"
     ;;
 esac
-if [ -d "${BENCHMARK_HOME}/lib/core" ]; then
-  CONF_FILE="${benchmark_conf}"
-  if [ -d "${benchmark_conf}" ]; then
-    CONF_FILE="${benchmark_conf}/config.properties"
-  fi
-  DB_SWITCH=$(grep -E '^DB_SWITCH=' "${CONF_FILE}" 2>/dev/null | head -n1 | cut -d'=' -f2- | tr -d ' ')
-  if [ -z "${DB_SWITCH}" ]; then
-    DB_SWITCH=$(grep -E '^#[[:space:]]*DB_SWITCH=' "${CONF_FILE}" 2>/dev/null | head -n1 | sed 's/^#[[:space:]]*//' | cut -d'=' -f2- | tr -d ' ')
-  fi
-  DB_LIB_DIR=""
-  case "${DB_SWITCH}" in
-    IoTDB-200-*) DB_LIB_DIR="iotdb-2.0" ;;
-    IoTDB-130-*) DB_LIB_DIR="iotdb-1.3" ;;
-    InfluxDB-2*) DB_LIB_DIR="influxdb-2.0" ;;
-    InfluxDB*)   DB_LIB_DIR="influxdb" ;;
-    OpenTSDB*)   DB_LIB_DIR="opentsdb" ;;
-    CnosDB*)     DB_LIB_DIR="cnosdb" ;;
-    KairosDB*)   DB_LIB_DIR="kairosdb" ;;
-    TimescaleDB-cluster*) DB_LIB_DIR="timescaledb-cluster" ;;
-    TimescaleDB*) DB_LIB_DIR="timescaledb" ;;
-    TDengine-3*) DB_LIB_DIR="tdengine-3.0" ;;
-    TDengine*)   DB_LIB_DIR="tdengine" ;;
-    QuestDB*)    DB_LIB_DIR="questdb" ;;
-    MsSqlServer*) DB_LIB_DIR="mssqlserver" ;;
-    VictoriaMetrics*) DB_LIB_DIR="victoriametrics" ;;
-    DolphinDB-3*) DB_LIB_DIR="dolphindb-3.0" ;;
-    DolphinDB-2*) DB_LIB_DIR="dolphindb-2.0" ;;
-    SQLite*)     DB_LIB_DIR="sqlite" ;;
-    *)           DB_LIB_DIR="" ;;
-  esac
-  CP_HOME="${BENCHMARK_HOME}"
-  if [ "${CP_SEP}" = ";" ]; then
-    CP_HOME="$(cd "${BENCHMARK_HOME}" && pwd -W)"
-  fi
-  CP_DB_LIBS=""
-  if [ -n "${DB_LIB_DIR}" ] && [ -d "${BENCHMARK_HOME}/lib/${DB_LIB_DIR}" ]; then
-    CP_DB_LIBS="${CP_HOME}/lib/${DB_LIB_DIR}/*"
-  fi
-  # conf 目录也放入 classpath：SLF4J 全项目统一 2.x 生态后，默认绑定为
-  # lib/core 的 slf4j-reload4j（配置走 conf/log4j.properties）；iotdb 模块
-  # 自带 logback 1.3.16、dolphindb 模块自带 slf4j-log4j12，经「模块目录
-  # 优先」规则确定性生效。core 目录刻意只携带一个绑定——多个绑定并存时
-  # SLF4J 2.x 按 classpath 顺序选取，而 JVM 对通配符展开顺序不作保证。
-  if [ -n "${CP_DB_LIBS}" ]; then
-    CLASSPATH="${CP_DB_LIBS}${CP_SEP}${CP_HOME}/lib/core/*${CP_SEP}${CP_HOME}/conf"
-  else
-    CLASSPATH="${CP_HOME}/lib/core/*${CP_SEP}${CP_HOME}/conf"
-  fi
+
+echo "Using configuration directory: ${benchmark_conf}"
+if [[ -d "${BENCHMARK_HOME}/lib/core" ]]; then
+  CORE_LIBS="${CP_HOME}/lib/core/*"
+  CLASSPATH=$("$JAVA" -cp "${CORE_LIBS}" cn.edu.tsinghua.iot.benchmark.DistributionClasspath     "${benchmark_conf}" "${CP_HOME}/lib") || exit $?
 else
-  CP_HOME="${BENCHMARK_HOME}"
-  if [ "${CP_SEP}" = ";" ]; then
-    CP_HOME="$(cd "${BENCHMARK_HOME}" && pwd -W)"
-  fi
-  for f in ${CP_HOME}/lib/*.jar; do
-    CLASSPATH=${CLASSPATH}${CP_SEP}$f
-  done
+  CLASSPATH="${CP_HOME}/lib/*${CP_SEP}${benchmark_conf}"
 fi
 
-# set benchmark_parms
-benchmark_parms="$benchmark_parms -Duser.timezone=GMT+8"
-benchmark_parms="$benchmark_parms -Dlogback.configurationFile=${benchmark_conf}/logback.xml"
-if [ -n "$MAX_HEAP_SIZE" ]; then
-  echo Set MAX_HEAP_SIZE=$MAX_HEAP_SIZE
-  benchmark_parms="$benchmark_parms -Xmx${MAX_HEAP_SIZE}"
+JAVA_ARGS=(-Duser.timezone=GMT+8 "-Dlogback.configurationFile=${benchmark_conf}/logback.xml")
+if [[ -n "$MAX_HEAP_SIZE" ]]; then
+  JAVA_ARGS+=("-Xmx${MAX_HEAP_SIZE}")
 fi
-if [ -n "$HEAP_NEWSIZE" ]; then
-  echo Set HEAP_NEWSIZE=$HEAP_NEWSIZE
-  benchmark_parms="$benchmark_parms -Xms${HEAP_NEWSIZE}"
+if [[ -n "$HEAP_NEWSIZE" ]]; then
+  JAVA_ARGS+=("-Xms${HEAP_NEWSIZE}")
 fi
-if [ -z $MAX_HEAP_SIZE ] && [ -z "$HEAP_NEWSIZE" ]; then
-  echo Using default memory configuration to startup.
-fi
-
-# startup
-exec "$JAVA" $benchmark_parms -cp "$CLASSPATH" "$MAIN_CLASS" -cf "$benchmark_conf"
-
-exit $?
+exec "$JAVA" "${JAVA_ARGS[@]}" -cp "$CLASSPATH" cn.edu.tsinghua.iot.benchmark.App -cf "$benchmark_conf"

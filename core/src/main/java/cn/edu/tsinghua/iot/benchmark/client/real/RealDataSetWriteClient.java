@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iot.benchmark.client.real;
 
 import cn.edu.tsinghua.iot.benchmark.client.progress.TaskProgress;
 import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
-import cn.edu.tsinghua.iot.benchmark.exception.DBConnectException;
 
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
@@ -39,7 +38,7 @@ public class RealDataSetWriteClient extends RealBaseClient {
   /** Do Operations */
   @Override
   protected void doTest() {
-    while (true) {
+    while (!isStop.get()) {
       try {
         IBatch batch = dataWorkLoad.getOneBatch();
         if (batch == null) {
@@ -49,7 +48,7 @@ public class RealDataSetWriteClient extends RealBaseClient {
         if (config.getOP_MIN_INTERVAL() > 0) {
           start = System.currentTimeMillis();
         }
-        dbWrapper.insertOneBatchWithCheck(batch);
+        recordVerificationStatus(dbWrapper.insertOneBatchWithCheck(batch));
         taskProgress.incrementLoopIndex();
         if (isStop.get()) {
           break;
@@ -71,10 +70,8 @@ public class RealDataSetWriteClient extends RealBaseClient {
             }
           }
         }
-      } catch (DBConnectException e) {
-        LOGGER.error("Failed to insert one batch data because ", e);
       } catch (Exception e) {
-        LOGGER.error("Failed to insert one batch data because ", e);
+        throw new IllegalStateException("Dataset replay failed", e);
       }
     }
   }

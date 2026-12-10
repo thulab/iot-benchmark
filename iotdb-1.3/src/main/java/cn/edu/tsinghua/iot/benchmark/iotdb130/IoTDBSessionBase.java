@@ -293,32 +293,32 @@ public class IoTDBSessionBase extends IoTDB {
       recordMap.put(record.getTimestamp(), record.getRecordDataValue());
     }
     int point = 0;
-    int line = 0;
-    try {
-      ISessionDataSet sessionDataSet = sessionWrapper.executeQueryStatement(sql.toString());
-      while (sessionDataSet.hasNext()) {
-        RowRecord rowRecord = sessionDataSet.next();
-        long timeStamp = rowRecord.getTimestamp();
-        List<Object> values = recordMap.get(timeStamp);
+    boolean mismatch = false;
+    try (ISessionDataSet dataSet = sessionWrapper.executeQueryStatement(sql.toString())) {
+      while (dataSet.hasNext()) {
+        RowRecord row = dataSet.next();
+        List<Object> values = recordMap.remove(row.getTimestamp());
+        if (values == null || values.size() != row.getFields().size()) {
+          return new Status(
+              false, point, new TsdbException("Unexpected verification row"), sql.toString());
+        }
         for (int i = 0; i < values.size(); i++) {
-          String value = rowRecord.getFields().get(i).toString();
-          String target = String.valueOf(values.get(i));
-          if (!value.equals(target)) {
-            LOGGER.error("Using SQL: " + sql + ",Expected:" + value + " but was: " + target);
-          } else {
+          Field field = row.getFields().get(i);
+          String value =
+              field == null || field.getDataType() == null ? null : field.getStringValue();
+          if (Objects.equals(value, Objects.toString(values.get(i), null))) {
             point++;
+          } else {
+            mismatch = true;
           }
         }
-        line++;
       }
-      sessionDataSet.close();
     } catch (Exception e) {
-      LOGGER.error("Query Error: " + sql);
-      return new Status(false, new TsdbException("Failed to query"), "Failed to query.");
+      return new Status(false, point, e, "Failed to execute verification query");
     }
-    if (recordMap.size() != line) {
-      LOGGER.error(
-          "Using SQL: " + sql + ",Expected line:" + recordMap.size() + " but was: " + line);
+    if (mismatch || !recordMap.isEmpty()) {
+      return new Status(
+          false, point, new TsdbException("Verification values or rows differ"), sql.toString());
     }
     return new Status(true, point);
   }

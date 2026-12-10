@@ -25,9 +25,10 @@ import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.DeviceSummary;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
 import cn.edu.tsinghua.iot.benchmark.exception.DBConnectException;
-import cn.edu.tsinghua.iot.benchmark.iotdb200.IoTDB;
 import cn.edu.tsinghua.iot.benchmark.iotdb200.SingleNodeJDBCConnection;
+import cn.edu.tsinghua.iot.benchmark.iotdb200.utils.IoTDBUtils;
 import cn.edu.tsinghua.iot.benchmark.measurement.Status;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
@@ -43,6 +44,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -86,51 +88,53 @@ public class JDBCStrategy extends DMLStrategy {
   public long executeQueryAndGetStatusImpl(
       String executeSQL, Operation operation, AtomicBoolean isOk, List<List<Object>> records)
       throws SQLException {
-    Boolean status = true;
     AtomicLong queryResultPointNum = new AtomicLong();
-    try (Statement statement = ioTDBConnection.getConnection().createStatement()) {
-      AtomicInteger line = new AtomicInteger();
-      task =
-          service.submit(
-              () -> {
-                try {
-                  try (ResultSet resultSet = statement.executeQuery(executeSQL)) {
-                    while (resultSet.next()) {
-                      line.getAndIncrement();
-                      if (config.isIS_COMPARISON()) {
-                        List<Object> record = new ArrayList<>();
-                        for (int i = 1; i <= resultSet.getMetaData().getColumnCount(); i++) {
-                          switch (operation) {
-                            case LATEST_POINT_QUERY:
-                              if (i == 2 || i >= 4) {
-                                continue;
-                              }
-                              break;
-                            default:
-                              break;
-                          }
-                          record.add(resultSet.getObject(i));
+    AtomicInteger line = new AtomicInteger();
+    task =
+        service.submit(
+            () -> {
+              try (Statement statement = ioTDBConnection.getConnection().createStatement()) {
+                try (ResultSet resultSet = statement.executeQuery(executeSQL)) {
+                  while (resultSet.next()) {
+                    line.getAndIncrement();
+                    if (config.isIS_COMPARISON()) {
+                      List<Object> record = new ArrayList<>();
+                      for (int i = 1; i <= resultSet.getMetaData().getColumnCount(); i++) {
+                        switch (operation) {
+                          case LATEST_POINT_QUERY:
+                            if (i == 2 || i >= 4) {
+                              continue;
+                            }
+                            break;
+                          default:
+                            break;
                         }
-                        records.add(record);
+                        record.add(resultSet.getObject(i));
                       }
+                      records.add(record);
                     }
                   }
-                } catch (SQLException e) {
-                  LOGGER.error("exception occurred when execute query={}", executeSQL, e);
-                  isOk.set(false);
                 }
-                long resultPointNum = line.get();
-                if (!LATEST_POINT_QUERY.equals(operation)) {
-                  resultPointNum *= config.getQUERY_SENSOR_NUM();
-                  resultPointNum *= config.getQUERY_DEVICE_NUM();
-                }
-                queryResultPointNum.set(resultPointNum);
-              });
-    }
+              } catch (SQLException e) {
+                LOGGER.error("exception occurred when execute query={}", executeSQL, e);
+                isOk.set(false);
+              }
+              long resultPointNum = line.get();
+              if (!LATEST_POINT_QUERY.equals(operation)) {
+                resultPointNum *= config.getQUERY_SENSOR_NUM();
+                resultPointNum *= config.getQUERY_DEVICE_NUM();
+              }
+              queryResultPointNum.set(resultPointNum);
+            });
     try {
       task.get(config.getREAD_OPERATION_TIMEOUT_MS(), TimeUnit.MILLISECONDS);
-    } catch (InterruptedException | ExecutionException | TimeoutException e) {
+    } catch (InterruptedException e) {
       task.cancel(true);
+      Thread.currentThread().interrupt();
+      throw new SQLException("IoTDB JDBC query was interrupted", e);
+    } catch (ExecutionException | TimeoutException e) {
+      task.cancel(true);
+      throw new SQLException("IoTDB JDBC query did not complete", e);
     }
     return queryResultPointNum.get();
   }
@@ -146,8 +150,8 @@ public class JDBCStrategy extends DMLStrategy {
         List<Object> values = recordMap.get(timeStamp);
         for (int i = 0; i < values.size(); i++) {
           String value = resultSet.getString(i + 2);
-          String target = String.valueOf(values.get(i));
-          if (!value.equals(target)) {
+          String target = Objects.toString(values.get(i), null);
+          if (!Objects.equals(value, target)) {
             LOGGER.error("Using SQL: " + sql + ",Expected:" + value + " but was: " + target);
           } else {
             point++;
@@ -214,25 +218,33 @@ public class JDBCStrategy extends DMLStrategy {
   }
 
   @Override
-  public void cleanup() {
+  public void cleanup() throws TsdbException {
+    boolean table = config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE;
     try (Statement statement = ioTDBConnection.getConnection().createStatement()) {
-      statement.execute(IoTDB.DELETE_SERIES_SQL);
-      LOGGER.info("Finish clean data!");
-    } catch (Exception e) {
-      LOGGER.warn("No Data to Clean!");
+      for (String sql : IoTDBUtils.getCleanupStatements(dbConfig, config, table)) {
+        try {
+          statement.execute(sql);
+        } catch (SQLException e) {
+          if (table || !IoTDBUtils.isMissingCleanupTarget(e.getErrorCode())) {
+            throw e;
+          }
+        }
+      }
+    } catch (SQLException | IllegalArgumentException e) {
+      throw new TsdbException("IoTDB JDBC cleanup failed", e);
     }
   }
 
   @Override
   public void close() throws TsdbException {
-    if (ioTDBConnection != null) {
-      ioTDBConnection.close();
+    if (task != null) {
+      task.cancel(true);
     }
     if (service != null) {
       service.shutdownNow();
     }
-    if (task != null) {
-      task.cancel(true);
+    if (ioTDBConnection != null) {
+      ioTDBConnection.close();
     }
   }
 
@@ -271,7 +283,7 @@ public class JDBCStrategy extends DMLStrategy {
           break;
         case TEXT:
         case STRING:
-          builder.append(",").append("'").append(value).append("'");
+          builder.append(",'").append(value.toString().replace("'", "''")).append("'");
           break;
         case BLOB:
           builder.append(",").append("X'").append(value).append("'");

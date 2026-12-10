@@ -22,15 +22,15 @@ package cn.edu.tsinghua.iot.benchmark.extern;
 import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
-import cn.edu.tsinghua.iot.benchmark.utils.FileUtils;
+import com.opencsv.CSVWriter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
 
@@ -43,53 +43,47 @@ public class CSVDataWriter extends DataWriter {
     while (true) {
       String device = batch.getDeviceSchema().getDevice();
       try {
-        Path dirFile = Paths.get(FileUtils.union(config.getFILE_PATH(), device));
-        if (!Files.exists(dirFile)) {
-          Files.createDirectories(dirFile);
+        Path root = Path.of(config.getFILE_PATH()).toAbsolutePath().normalize();
+        Path dirFile = root.resolve(device).normalize();
+        if (!root.equals(dirFile.getParent())) {
+          throw new IllegalArgumentException("Invalid dataset device name: " + device);
+        }
+        if (!Files.exists(dirFile, LinkOption.NOFOLLOW_LINKS)) {
+          Files.createDirectory(dirFile);
+        } else if (!Files.isDirectory(dirFile, LinkOption.NOFOLLOW_LINKS)) {
+          throw new IOException("Device output path is not a directory: " + dirFile);
         }
         Path dataFile =
-            Paths.get(
-                FileUtils.union(
-                    config.getFILE_PATH(),
-                    device,
-                    "BigBatch_" + (insertLoopIndex / config.getBIG_BATCH_SIZE()) + ".csv"));
-        if (!Files.exists(dataFile)) {
-          Files.createFile(dataFile);
-        }
+            dirFile.resolve("BigBatch_" + (insertLoopIndex / config.getBIG_BATCH_SIZE()) + ".csv");
         List<Sensor> sensors = batch.getDeviceSchema().getSensors();
-        StringBuffer sensorLine = new StringBuffer("Sensor");
-        for (Sensor sensor : sensors) {
-          sensorLine.append(",").append(sensor.getName());
-        }
-        sensorLine.append("\n");
-        Files.write(
-            dataFile,
-            sensorLine.toString().getBytes(StandardCharsets.UTF_8),
-            StandardOpenOption.APPEND);
-        for (Record record : batch.getRecords()) {
-          StringBuffer line = new StringBuffer(String.valueOf(record.getTimestamp()));
+        try (CSVWriter writer =
+            new CSVWriter(
+                Files.newBufferedWriter(
+                    dataFile,
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND,
+                    LinkOption.NOFOLLOW_LINKS))) {
+          String[] row = new String[sensors.size() + 1];
+          row[0] = "Sensor";
           for (int i = 0; i < sensors.size(); i++) {
-            Object value = record.getRecordDataValue().get(i);
-            // Sparse matrix write (NULL_RATIO): a null cell is written as an empty field, which is
-            // how CSVDataReader recognizes it again. String.valueOf would emit the literal "null",
-            // which the reader would parse as a value (and fail to, for numeric columns).
-            if (value == null) {
-              line.append(",");
-              continue;
-            }
-            if (value instanceof String) {
-              value = "\"" + value + "\"";
-            }
-            line.append(",").append(value);
+            row[i + 1] = sensors.get(i).getName();
           }
-          line.append("\n");
-          Files.write(
-              dataFile,
-              line.toString().getBytes(StandardCharsets.UTF_8),
-              StandardOpenOption.APPEND);
+          writer.writeNext(row);
+          for (Record record : batch.getRecords()) {
+            row[0] = Long.toString(record.getTimestamp());
+            for (int i = 0; i < sensors.size(); i++) {
+              Object value = record.getRecordDataValue().get(i);
+              row[i + 1] = value == null ? null : value.toString();
+            }
+            writer.writeNext(row);
+          }
+          if (writer.checkError()) {
+            throw new IOException("Cannot write dataset file " + dataFile, writer.getException());
+          }
         }
       } catch (IOException ioException) {
-        LOGGER.error("Write batch Error!" + batch);
+        LOGGER.error("Cannot write dataset batch for {}", device, ioException);
         return false;
       }
       if (!batch.hasNext()) {

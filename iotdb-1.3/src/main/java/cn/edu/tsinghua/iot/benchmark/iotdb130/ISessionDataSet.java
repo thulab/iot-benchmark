@@ -6,11 +6,12 @@ import org.apache.iotdb.rpc.StatementExecutionException;
 
 import org.apache.tsfile.read.common.RowRecord;
 
-public interface ISessionDataSet {
+public interface ISessionDataSet extends AutoCloseable {
   RowRecord next() throws IoTDBConnectionException, StatementExecutionException;
 
   boolean hasNext() throws IoTDBConnectionException, StatementExecutionException;
 
+  @Override
   void close() throws IoTDBConnectionException, StatementExecutionException;
 
   SessionDataSet.DataIterator iterator();

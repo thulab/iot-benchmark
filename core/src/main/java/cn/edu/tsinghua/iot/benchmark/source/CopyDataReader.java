@@ -40,7 +40,6 @@ import java.util.*;
 public class CopyDataReader extends DataReader {
   private static final Logger LOGGER = LoggerFactory.getLogger(CopyDataReader.class);
   private static final MetaDataSchema metaDataSchema = MetaDataSchema.getInstance();
-  private Iterator<String[]> iterator = null;
   private long loopTimes = config.getLOOP();
   private IBatch batch = null;
   private long deltaTimeStamp = 0;
@@ -51,6 +50,10 @@ public class CopyDataReader extends DataReader {
   public CopyDataReader(List<String> files) {
     // 在初始化的时候全部把数据全部读出来存储到workloads上，不用每次都去读取一遍数据
     super(files);
+    if (files.isEmpty()) {
+      loopTimes = 0;
+      return;
+    }
     currentFileName = files.get(0);
     String separator = File.separator;
     if (separator.equals("\\")) {
@@ -61,14 +64,13 @@ public class CopyDataReader extends DataReader {
 
     long begin = 0;
     long curtimestamp = 0;
-    try {
-      com.opencsv.CSVReader csvReader =
-          new CSVReaderBuilder(
-                  new BufferedReader(
-                      new InputStreamReader(
-                          new FileInputStream(new File(currentFileName)), StandardCharsets.UTF_8)))
-              .build();
-      iterator = csvReader.iterator();
+    try (com.opencsv.CSVReader csvReader =
+        new CSVReaderBuilder(
+                new BufferedReader(
+                    new InputStreamReader(
+                        new FileInputStream(new File(currentFileName)), StandardCharsets.UTF_8)))
+            .build()) {
+      Iterator<String[]> iterator = csvReader.iterator();
       boolean firstLine = true;
       boolean secondLine = true;
       // TODO 自定义是否BATCH_SIZE
@@ -91,8 +93,7 @@ public class CopyDataReader extends DataReader {
         }
         String[] values = iterator.next();
         if (values[0].equals("Sensor")) {
-          LOGGER.warn("There is some thing wrong when read file.");
-          System.exit(1);
+          break;
         }
         curtimestamp = Long.parseLong(values[0]);
         if (secondLine) {
@@ -128,7 +129,10 @@ public class CopyDataReader extends DataReader {
         records.add(record);
       }
     } catch (Exception exception) {
-      LOGGER.error("Failed to read file", exception);
+      throw new IllegalArgumentException("Cannot read dataset CSV " + currentFileName, exception);
+    }
+    if (records.isEmpty()) {
+      throw new IllegalArgumentException("Dataset CSV has no records: " + currentFileName);
     }
     batch = new Batch(deviceSchema, records);
     deltaTimeStamp = curtimestamp - begin;

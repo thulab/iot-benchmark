@@ -49,14 +49,13 @@ import java.util.concurrent.CyclicBarrier;
 public abstract class IoTDBModelStrategy {
   protected static final Config config = ConfigDescriptor.getInstance().getConfig();
   protected final DBConfig dbConfig;
-  protected static String ROOT_SERIES_NAME;
-  protected static int queryBaseOffset;
-  protected static final Set<String> databases = new HashSet<>();
+  protected final String rootSeriesName;
   protected static final CyclicBarrier schemaBarrier =
       new CyclicBarrier(config.getSCHEMA_CLIENT_NUMBER());
 
   public IoTDBModelStrategy(DBConfig dbConfig) {
     this.dbConfig = dbConfig;
+    this.rootSeriesName = "root." + dbConfig.getDB_NAME();
   }
 
   public abstract void registerSchema(
@@ -130,13 +129,7 @@ public abstract class IoTDBModelStrategy {
   public Set<String> getAllDataBase(List<TimeseriesSchema> schemaList) {
     Set<String> databaseNames = new HashSet<>();
     for (TimeseriesSchema timeseriesSchema : schemaList) {
-      DeviceSchema schema = timeseriesSchema.getDeviceSchema();
-      synchronized (IoTDB.class) {
-        if (!databases.contains(schema.getGroup())) {
-          databaseNames.add(schema.getGroup());
-          databases.add(schema.getGroup());
-        }
-      }
+      databaseNames.add(timeseriesSchema.getDeviceSchema().getGroup());
     }
     return databaseNames;
   }

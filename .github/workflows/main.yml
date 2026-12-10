@@ -137,6 +137,18 @@ jobs:
           mv ${{ github.workspace }}/iot-benchmark/${{ matrix.release_db }}/target/iot-benchmark-${{ matrix.release_db }}.zip ${{ github.workspace }}/iot-benchmark-${{ matrix.release_db }}-java${{ matrix.java_version }}.zip
           ls -l ${{ github.workspace }}
           du -s ${{ github.workspace }}/iot-benchmark-${{ matrix.release_db }}-java${{ matrix.java_version }}.zip
+      - name: Verify any existing release tag matches the build
+        env:
+          COMMIT_ID: ${{ needs.collect.outputs.commit_id }}
+          RELEASE_TAG: ${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}-java${{ matrix.java_version }}
+        run: |
+          tag_ref="refs/tags/$RELEASE_TAG"
+          refs=$(git -C iot-benchmark ls-remote origin "$tag_ref" "$tag_ref^{}")
+          target=$(awk -v ref="$tag_ref" '$2 == ref {tag=$1} $2 == ref "^{}" {peeled=$1} END {print peeled ? peeled : tag}' <<< "$refs")
+          if [ -n "$target" ] && [ "$target" != "$COMMIT_ID" ]; then
+            echo "Tag $RELEASE_TAG points to $target, expected $COMMIT_ID" >&2
+            exit 1
+          fi
       #---upload
       - name: Upload iot-benchmark-${{ matrix.release_db }}-java${{ matrix.java_version }}.zip using ${{ matrix.java_version }}
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
@@ -144,6 +156,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           name: ${{ needs.collect.outputs.date }} ${{ needs.collect.outputs.commit_id_short }} java${{ matrix.java_version }}
           tag: ${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}-java${{ matrix.java_version }}
+          commit: ${{ needs.collect.outputs.commit_id }}
           prerelease: false
           draft: false
           allowUpdates: true

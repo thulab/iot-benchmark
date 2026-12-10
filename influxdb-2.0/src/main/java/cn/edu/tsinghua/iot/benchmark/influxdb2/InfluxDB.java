@@ -40,10 +40,12 @@ import cn.edu.tsinghua.iot.benchmark.workload.query.impl.PreciseQuery;
 import cn.edu.tsinghua.iot.benchmark.workload.query.impl.RangeQuery;
 import cn.edu.tsinghua.iot.benchmark.workload.query.impl.ValueRangeQuery;
 import com.influxdb.client.InfluxDBClientFactory;
+import com.influxdb.client.InfluxDBClientOptions;
 import com.influxdb.client.domain.Bucket;
 import com.influxdb.client.domain.Organization;
 import com.influxdb.query.FluxRecord;
 import com.influxdb.query.FluxTable;
+import okhttp3.OkHttpClient;
 import org.apache.http.HttpStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,7 +62,7 @@ public class InfluxDB implements IDatabase {
 
   private final String token;
   private final String org;
-  private String CREATE_URL = "http://%s/api/v2/write?org=%s&bucket=%s&precision=%s";
+  private final String CREATE_URL;
 
   private final String influxUrl;
   private final String influxDbName;
@@ -70,17 +72,15 @@ public class InfluxDB implements IDatabase {
 
   /** constructor. */
   public InfluxDB(DBConfig dbConfig) {
-    influxUrl = "http://" + dbConfig.getHOST().get(0) + ":" + dbConfig.getPORT().get(0);
+    String scheme = config.isUSE_SSL() ? "https" : "http";
+    influxUrl = scheme + "://" + dbConfig.getHOST().get(0) + ":" + dbConfig.getPORT().get(0);
     influxDbName = dbConfig.getDB_NAME();
     token = dbConfig.getTOKEN();
     org = config.getINFLUXDB_ORG();
     CREATE_URL =
         String.format(
-            CREATE_URL,
-            dbConfig.getHOST().get(0) + ":" + dbConfig.getPORT().get(0),
-            org,
-            influxDbName,
-            config.getTIMESTAMP_PRECISION());
+            "%s/api/v2/write?org=%s&bucket=%s&precision=%s",
+            influxUrl, org, influxDbName, config.getTIMESTAMP_PRECISION());
     // in range Query , the time must be in nano time, so we need to convert the time to nano time
     switch (config.getTIMESTAMP_PRECISION()) {
       case "ms":
@@ -98,7 +98,15 @@ public class InfluxDB implements IDatabase {
   @Override
   public void init() throws TsdbException {
     try {
-      client = InfluxDBClientFactory.create(influxUrl, token.toCharArray(), org, influxDbName);
+      client =
+          InfluxDBClientFactory.create(
+              InfluxDBClientOptions.builder()
+                  .url(influxUrl)
+                  .authenticateToken(token.toCharArray())
+                  .org(org)
+                  .bucket(influxDbName)
+                  .okHttpClient(new OkHttpClient.Builder().followSslRedirects(false))
+                  .build());
     } catch (Exception e) {
       LOGGER.error("Initialize InfluxDB failed because ", e);
       throw new TsdbException(e);

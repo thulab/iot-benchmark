@@ -131,4 +131,19 @@ public class CSVSchemaReaderTest extends BenchmarkTestBase {
     writeDataSetFile(Constants.INFO_PATH, mutated);
     assertFalse(new CSVSchemaReader().checkDataSet());
   }
+
+  @Test
+  public void checkDataSetSupportsLegacyDenseMetadataAndRejectsTruncation() throws IOException {
+    double originalRatio = config.getNULL_RATIO();
+    config.setNULL_RATIO(0.0);
+    try {
+      String legacy = config.toInfoText().replace("NULL_RATIO=0.0\n", "");
+      writeDataSetFile(Constants.INFO_PATH, legacy);
+      assertTrue(new CSVSchemaReader().checkDataSet());
+      writeDataSetFile(Constants.INFO_PATH, legacy.substring(legacy.indexOf('\n') + 1));
+      assertFalse(new CSVSchemaReader().checkDataSet());
+    } finally {
+      config.setNULL_RATIO(originalRatio);
+    }
+  }
 }

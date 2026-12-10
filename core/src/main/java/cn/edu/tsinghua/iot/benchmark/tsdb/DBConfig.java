@@ -149,14 +149,8 @@ public class DBConfig {
         + "  USERNAME="
         + USERNAME
         + "\n"
-        + "  PASSWORD="
-        + PASSWORD
-        + "\n"
         + "  DB_NAME="
-        + DB_NAME
-        + "\n"
-        + "  TOKEN="
-        + TOKEN;
+        + DB_NAME;
   }
 
   @Override

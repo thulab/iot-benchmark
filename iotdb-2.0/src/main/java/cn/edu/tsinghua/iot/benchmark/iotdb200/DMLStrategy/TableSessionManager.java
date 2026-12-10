@@ -43,7 +43,7 @@ import java.util.Map;
 public class TableSessionManager extends SessionManager {
   private static final Logger LOGGER = LoggerFactory.getLogger(TableSessionManager.class);
   private final ITableSession tableSession;
-  private boolean isFirstExecution = true;
+  private String currentDatabase;
 
   public TableSessionManager(DBConfig dbConfig) throws IoTDBConnectionException {
     super(dbConfig);
@@ -95,11 +95,10 @@ public class TableSessionManager extends SessionManager {
   @Override
   public void insertTablet(Tablet tablet, DeviceSchema deviceSchema)
       throws IoTDBConnectionException, StatementExecutionException {
-    if (isFirstExecution) {
-      StringBuilder sql = new StringBuilder();
-      sql.append("use ").append(dbConfig.getDB_NAME()).append("_").append(deviceSchema.getGroup());
-      tableSession.executeNonQueryStatement(sql.toString());
-      isFirstExecution = false;
+    String database = dbConfig.getDB_NAME() + "_" + deviceSchema.getGroup();
+    if (!database.equals(currentDatabase)) {
+      tableSession.executeNonQueryStatement("use " + database);
+      currentDatabase = database;
     }
     tableSession.insert(tablet);
   }

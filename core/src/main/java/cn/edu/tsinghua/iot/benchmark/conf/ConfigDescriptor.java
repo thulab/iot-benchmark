@@ -31,7 +31,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
@@ -60,7 +59,8 @@ public class ConfigDescriptor {
     loadProps();
     // check properties
     if (!checkConfig()) {
-      System.exit(1);
+      throw new IllegalArgumentException(
+          "Invalid benchmark configuration; see previous log messages");
     }
     config.initInnerFunction();
     config.initSensorCodes();
@@ -81,15 +81,8 @@ public class ConfigDescriptor {
     builder.append(System.getProperty(Constants.BENCHMARK_CONF, "configuration/conf"));
     if (builder.length() != 0) {
       builder.append("/").append("config.properties");
-      InputStream inputStream;
-      try {
-        inputStream = new FileInputStream(builder.toString());
-      } catch (FileNotFoundException e) {
-        LOGGER.warn("Fail to find config file {}", builder.toString());
-        return;
-      }
       Properties properties = new Properties();
-      try {
+      try (InputStream inputStream = new FileInputStream(builder.toString())) {
         properties.load(inputStream);
         config.setIoTDB_DIALECT_MODE(
             SQLDialect.getSQLDialect(
@@ -624,15 +617,10 @@ public class ConfigDescriptor {
                     "IS_RECORD_CURRENT_REALLY_TIME",
                     config.isIS_RECORD_CURRENT_REALLY_TIME() + "")));
       } catch (IOException e) {
-        LOGGER.error("Failed to load config file", e);
-      }
-      try {
-        inputStream.close();
-      } catch (IOException e) {
-        LOGGER.error("Fail to close config file input stream", e);
+        throw new IllegalArgumentException("Cannot read benchmark configuration " + builder, e);
       }
     } else {
-      LOGGER.warn("{} No config file path, use default config", Constants.CONSOLE_PREFIX);
+      throw new IllegalArgumentException("The benchmark configuration directory is empty");
     }
   }
 
@@ -670,6 +658,38 @@ public class ConfigDescriptor {
 
   /** Check validation of config */
   boolean checkConfig() {
+    if (!checkOperationProportion()) {
+      return false;
+    }
+    if (config.getSCHEMA_CLIENT_NUMBER() <= 0 || config.getDATA_CLIENT_NUMBER() <= 0) {
+      LOGGER.error("SCHEMA_CLIENT_NUMBER and DATA_CLIENT_NUMBER must be positive");
+      return false;
+    }
+    if (config.getGROUP_NUMBER() <= 0
+        || (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE
+            && config.getIoTDB_TABLE_NUMBER() <= 0)) {
+      LOGGER.error("GROUP_NUMBER and the table-model IoTDB_TABLE_NUMBER must be positive");
+      return false;
+    }
+    if (config.getTEST_MAX_TIME() < 0) {
+      LOGGER.error("TEST_MAX_TIME cannot be negative");
+      return false;
+    }
+    if (config.getLOG_PRINT_INTERVAL() <= 0 || config.getRESULT_PRINT_INTERVAL() < 0) {
+      LOGGER.error(
+          "LOG_PRINT_INTERVAL must be positive and RESULT_PRINT_INTERVAL cannot be negative");
+      return false;
+    }
+    if (config.getBATCH_SIZE_PER_WRITE() <= 0 || config.getBIG_BATCH_SIZE() <= 0) {
+      LOGGER.error("BATCH_SIZE_PER_WRITE and BIG_BATCH_SIZE must be positive");
+      return false;
+    }
+    if (config.isIS_POINT_COMPARISON()
+        && (config.getVERIFICATION_STEP_SIZE() <= 0 || config.getPOINT_STEP() <= 0)) {
+      LOGGER.error("VERIFICATION_STEP_SIZE and POINT_STEP must be positive for point comparison");
+      return false;
+    }
+
     boolean result = true;
     // Checking config according to mode
     switch (config.getBENCHMARK_WORK_MODE()) {
@@ -734,6 +754,13 @@ public class ConfigDescriptor {
           }
         }
         break;
+      case GENERATE_DATA:
+        if (config.getDEVICE_NUMBER() < config.getDATA_CLIENT_NUMBER() || !config.hasWrite()) {
+          LOGGER.error(
+              "Dataset generation requires at least one device per data client and an enabled write operation");
+          result = false;
+        }
+        break;
       case VERIFICATION_QUERY:
         result &= checkDatabaseVerification(config.getDbConfig());
         if (config.isIS_DOUBLE_WRITE()) {
@@ -767,11 +794,6 @@ public class ConfigDescriptor {
       result = false;
     }
     result &= checkInsertDataTypeProportion();
-    result &= checkOperationProportion();
-    if (config.getSCHEMA_CLIENT_NUMBER() == 0 || config.getDATA_CLIENT_NUMBER() == 0) {
-      LOGGER.error("Client number can't be zero");
-      result = false;
-    }
     result &= checkDatabaseTableDeviceRelationship();
     result &= checkDeviceNumPerWrite();
     result &= checkTag();
@@ -801,7 +823,7 @@ public class ConfigDescriptor {
    *   <li>IoTDB-1.3 and IoTDB-2.0 switches (DBType.IoTDB && DBVersion.IOTDB_130 / IOTDB_200), whose
    *       modules handle null values in their write path
    *   <li>the INSERT_USE_SESSION_TABLET and INSERT_USE_JDBC insert modes
-   *   <li>work modes other than verificationWriteMode / verificationQueryMode
+   *   <li>work modes other than verificationQueryMode
    * </ul>
    */
   private boolean checkNullRatio() {
@@ -813,10 +835,11 @@ public class ConfigDescriptor {
       result = false;
     }
     BenchmarkMode workMode = config.getBENCHMARK_WORK_MODE();
-    if (workMode == BenchmarkMode.VERIFICATION_WRITE
-        || workMode == BenchmarkMode.VERIFICATION_QUERY) {
+    if (workMode == BenchmarkMode.VERIFICATION_QUERY
+        || (workMode == BenchmarkMode.VERIFICATION_WRITE && config.isIS_COPY_MODE())) {
       LOGGER.error(
-          "NULL_RATIO is not supported in {} mode. Please use testWithDefaultPath.", workMode);
+          "NULL_RATIO is supported for generated workloads and dataset replay without copy mode, but unavailable in the selected mode {}",
+          workMode);
       result = false;
     }
     if (!checkNullRatioDbSwitch(config.getDbConfig().getDB_SWITCH(), "DB_SWITCH")) {
@@ -894,21 +917,41 @@ public class ConfigDescriptor {
   }
 
   private boolean checkOperationProportion() {
-    while (config.getOPERATION_PROPORTION().split(":").length
-        != config.getOPERATION_PROPORTION_LEN()) {
-      config.setOPERATION_PROPORTION(config.getOPERATION_PROPORTION() + ":0");
-    }
-    String[] op = config.getOPERATION_PROPORTION().split(":");
-    int minOps = 0;
-    for (String s : op) {
-      if (Double.parseDouble(s) > 1e-7) {
-        minOps++;
-      }
-    }
-    if (config.getLOOP() != 0 && minOps > config.getLOOP()) {
-      LOGGER.error("Loop is too small that can't meet the need of OPERATION_PROPORTION");
+    String[] weights = config.getOPERATION_PROPORTION().split(":", -1);
+    int supportedCount = config.getOPERATION_PROPORTION_LEN();
+    if (weights.length > supportedCount) {
+      LOGGER.error("OPERATION_PROPORTION supports up to {} entries", supportedCount);
       return false;
     }
+    int activeOperations = 0;
+    double total = 0;
+    for (String weight : weights) {
+      double value;
+      try {
+        value = Double.parseDouble(weight);
+      } catch (NumberFormatException e) {
+        LOGGER.error("OPERATION_PROPORTION entries must be numbers");
+        return false;
+      }
+      if (!Double.isFinite(value) || value < 0) {
+        LOGGER.error("OPERATION_PROPORTION entries must be finite and non-negative");
+        return false;
+      }
+      total += value;
+      if (value > 1e-7) {
+        activeOperations++;
+      }
+    }
+    if (activeOperations == 0 || !Double.isFinite(total)) {
+      LOGGER.error("OPERATION_PROPORTION must have an enabled operation and a finite total");
+      return false;
+    }
+    if (config.getLOOP() != 0 && activeOperations > config.getLOOP()) {
+      LOGGER.error("LOOP is too small for the number of enabled operations");
+      return false;
+    }
+    config.setOPERATION_PROPORTION(
+        config.getOPERATION_PROPORTION() + ":0".repeat(supportedCount - weights.length));
     return true;
   }
 

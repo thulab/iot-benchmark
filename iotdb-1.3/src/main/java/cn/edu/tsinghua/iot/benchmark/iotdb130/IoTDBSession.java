@@ -177,7 +177,7 @@ public class IoTDBSession extends IoTDBSessionBase {
   }
 
   @Override
-  public void init() {
+  public void init() throws TsdbException {
     try {
       if (config.isENABLE_THRIFT_COMPRESSION()) {
         sessionWrapper.open(true);
@@ -186,21 +186,27 @@ public class IoTDBSession extends IoTDBSessionBase {
       }
       this.service = Executors.newSingleThreadExecutor();
     } catch (IoTDBConnectionException e) {
-      LOGGER.error("Failed to add session", e);
+      throw new TsdbException("Failed to open IoTDB session", e);
     }
   }
 
   @Override
-  public void cleanup() {
-    try {
-      sessionWrapper.executeNonQueryStatement(
-          "drop database root." + config.getDbConfig().getDB_NAME() + ".**");
-    } catch (IoTDBConnectionException e) {
-      LOGGER.error("Failed to connect to IoTDB:" + e.getMessage());
-    } catch (StatementExecutionException e) {
-      LOGGER.error("Failed to execute statement:" + e.getMessage());
+  public void cleanup() throws TsdbException {
+    for (String sql : cleanupDatabaseStatements()) {
+      try {
+        sessionWrapper.executeNonQueryStatement(sql);
+      } catch (IoTDBConnectionException e) {
+        throw new TsdbException("Failed to clean up IoTDB benchmark databases", e);
+      } catch (StatementExecutionException e) {
+        if (!isMissingDatabase(e.getStatusCode())) {
+          throw new TsdbException("Failed to clean up IoTDB benchmark databases", e);
+        }
+      }
     }
 
+    if (!config.isTEMPLATE()) {
+      return;
+    }
     try {
       sessionWrapper.executeNonQueryStatement("drop schema template " + config.getTEMPLATE_NAME());
     } catch (IoTDBConnectionException e) {
@@ -219,7 +225,9 @@ public class IoTDBSession extends IoTDBSessionBase {
       if (ioTDBConnection != null) {
         ioTDBConnection.close();
       }
-      this.service.shutdown();
+      if (service != null) {
+        service.shutdown();
+      }
     } catch (IoTDBConnectionException ioTDBConnectionException) {
       LOGGER.error("Failed to close session.");
       throw new TsdbException(ioTDBConnectionException);

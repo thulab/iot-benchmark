@@ -44,3 +44,51 @@ jobs:
           cache: maven
       - name: run all-in-one unit tests
         run: mvn -B -pl all-in-one -am -Dtest=DedupToolTest -Dsurefire.failIfNoSpecifiedTests=false test
+  windows-launcher-test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'zulu'
+          java-version: 17
+          cache: maven
+      - name: Build the All-in-One distribution
+        run: mvn -B -pl all-in-one -am package -DskipTests
+      - name: Run the batch launcher from a path with spaces
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'iot benchmark'
+          Move-Item all-in-one/target/iot-benchmark-all-in-one/iot-benchmark-all-in-one $package
+          $conf = Join-Path $package 'conf'
+          @'
+          DB_SWITCH=sqlite
+          DB_NAME=launcher_smoke
+          IS_DELETE_DATA=false
+          CREATE_SCHEMA=true
+          GROUP_NUMBER=1
+          DEVICE_NUMBER=1
+          SENSOR_NUMBER=1
+          SCHEMA_CLIENT_NUMBER=1
+          DATA_CLIENT_NUMBER=1
+          LOOP=3
+          BATCH_SIZE_PER_WRITE=2
+          INSERT_DATATYPE_PROPORTION=0:1:0:0:0:0:0:0:0:0:0
+          CSV_OUTPUT=false
+          '@ | Set-Content -Encoding ascii (Join-Path $conf 'config.properties')
+          Set-Location $env:RUNNER_TEMP
+          $launcher = Join-Path $package 'benchmark.bat'
+          $output = & $launcher -cf $conf
+          $output | Write-Output
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path launcher_smoke.db) -or
+              !($output -match '^INGESTION\s+3\s+6\s+0\s+0\s')) {
+            throw 'SQLite smoke benchmark did not report six successful writes'
+          }
+          $PSNativeCommandUseErrorActionPreference = $false
+          Remove-Item (Join-Path $conf 'function.xml')
+          & $launcher -cf $conf
+          if ($LASTEXITCODE -eq 0) {
+            throw 'The launcher returned success when Java failed to load function.xml'
+          }
+          exit 0

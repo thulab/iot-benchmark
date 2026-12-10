@@ -41,7 +41,8 @@ public abstract class DataWorkLoad implements IDataWorkLoad {
       List<String> files = MetaUtil.getClientFiles().get(clientId);
       return new RealDataWorkLoad(files);
     } else {
-      if (config.isIS_CLIENT_BIND()) {
+      if (config.isIS_CLIENT_BIND()
+          || config.getBENCHMARK_WORK_MODE() == BenchmarkMode.GENERATE_DATA) {
         List<DeviceSchema> deviceSchemas = metaDataSchema.getDeviceSchemaByDataClientId(clientId);
         return new SyntheticDataWorkLoad(deviceSchemas);
       } else {

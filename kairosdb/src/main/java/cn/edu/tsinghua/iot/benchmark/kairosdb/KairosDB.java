@@ -25,6 +25,7 @@ import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.measurement.Status;
+import cn.edu.tsinghua.iot.benchmark.schema.MetaDataSchema;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import cn.edu.tsinghua.iot.benchmark.tsdb.IDatabase;
@@ -92,17 +93,39 @@ public class KairosDB implements IDatabase {
   }
 
   @Override
-  public void cleanup() {
-    try {
-      for (String metric : client.getMetricNames()) {
-        // skip kairosdb internal info metrics
-        if (metric.contains("kairosdb.")) {
-          continue;
-        }
-        client.deleteMetric(metric);
+  public void cleanup() throws TsdbException {
+    Map<String, Map<String, Set<String>>> devicesByGroupAndMetric = new HashMap<>();
+    MetaDataSchema metadata = MetaDataSchema.getInstance();
+    for (int clientId = 0; clientId < config.getSCHEMA_CLIENT_NUMBER(); clientId++) {
+      List<DeviceSchema> devices = metadata.getDeviceSchemaBySchemaClientId(clientId);
+      if (devices == null) {
+        continue;
       }
-    } catch (Exception e) {
-      LOGGER.error("Delete old data failed because ", e);
+      for (DeviceSchema device : devices) {
+        Map<String, Set<String>> devicesByMetric =
+            devicesByGroupAndMetric.computeIfAbsent(device.getGroup(), key -> new HashMap<>());
+        for (Sensor sensor : device.getSensors()) {
+          devicesByMetric
+              .computeIfAbsent(sensor.getName(), key -> new HashSet<>())
+              .add(device.getDevice());
+        }
+      }
+    }
+    try {
+      for (Map.Entry<String, Map<String, Set<String>>> group : devicesByGroupAndMetric.entrySet()) {
+        QueryBuilder query = QueryBuilder.getInstance().setStart(new Date(0));
+        for (Map.Entry<String, Set<String>> metric : group.getValue().entrySet()) {
+          query
+              .addMetric(metric.getKey())
+              .addTag(GROUP_STR, group.getKey())
+              .addTag(DEVICE_STR, metric.getValue().toArray(new String[0]));
+        }
+        if (!query.getMetrics().isEmpty()) {
+          client.delete(query);
+        }
+      }
+    } catch (RuntimeException e) {
+      throw new TsdbException("Failed to delete KairosDB benchmark data", e);
     }
   }
 

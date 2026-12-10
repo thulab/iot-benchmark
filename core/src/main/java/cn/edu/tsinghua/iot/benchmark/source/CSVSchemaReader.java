@@ -24,26 +24,23 @@ public class CSVSchemaReader extends SchemaReader {
   @Override
   public Map<String, List<Sensor>> getDeviceSchemaList() {
     Path path = Paths.get(config.getFILE_PATH(), Constants.SCHEMA_PATH);
-    if (!Files.exists(path) || !Files.isRegularFile(path)) {
-      LOGGER.error("Failed to find schema file in " + path.getFileName().toString());
-      System.exit(0);
-    }
     Map<String, List<Sensor>> result = new LinkedHashMap<>();
     try {
       List<String> schemaLines = Files.readAllLines(path);
-      for (String schemaLine : schemaLines) {
-        if (schemaLine.trim().length() != 0) {
-          String[] line = schemaLine.split(" ");
-          String deviceName = line[0];
-          if (!result.containsKey(deviceName)) {
-            result.put(deviceName, new ArrayList<>());
-          }
-          Sensor sensor = new Sensor(line[1], SensorType.getType(Integer.parseInt(line[2])));
-          result.get(deviceName).add(sensor);
+      for (String lineText : schemaLines) {
+        String schemaLine = lineText.trim();
+        if (schemaLine.isEmpty()) {
+          continue;
         }
+        String[] line = schemaLine.split("\\s+");
+        if (line.length != 3) {
+          throw new IllegalArgumentException("Expected device, sensor and type");
+        }
+        Sensor sensor = new Sensor(line[1], SensorType.getType(Integer.parseInt(line[2])));
+        result.computeIfAbsent(line[0], device -> new ArrayList<>()).add(sensor);
       }
-    } catch (IOException exception) {
-      LOGGER.error("Failed to init register");
+    } catch (IOException | RuntimeException e) {
+      throw new IllegalArgumentException("Cannot read dataset schema " + path, e);
     }
     return result;
   }
@@ -55,29 +52,32 @@ public class CSVSchemaReader extends SchemaReader {
       return false;
     }
     try {
-      List<String> configs = Files.readAllLines(path);
-      List<String> nowConfigs = new ArrayList<>(Arrays.asList(config.toInfoText().split("\n")));
-      Map<String, String> differs = new HashMap<>();
-      for (int i = 0; i < nowConfigs.size(); i++) {
-        String configValue = configs.get(i);
-        String nowConfigValue = nowConfigs.get(i);
-        if (!nowConfigValue.equals(configValue)) {
-          differs.put(configValue, nowConfigValue);
+      Map<String, String> saved = readMetadata(Files.readAllLines(path));
+      Map<String, String> expected = readMetadata(Arrays.asList(config.toInfoText().split("\n")));
+      saved.putIfAbsent("NULL_RATIO", "0.0");
+      for (Map.Entry<String, String> entry : expected.entrySet()) {
+        if (!Objects.equals(saved.get(entry.getKey()), entry.getValue())) {
+          LOGGER.error("Dataset configuration differs for {} in {}", entry.getKey(), path);
+          return false;
         }
       }
-      for (Map.Entry<String, String> differ : differs.entrySet()) {
-        LOGGER.error(
-            "The config in dataSet is "
-                + differ.getKey()
-                + " but now config is "
-                + differ.getValue());
-      }
-      if (differs.size() != 0) {
-        return false;
-      }
-    } catch (IOException exception) {
-      LOGGER.error("Failed to check config");
+      return true;
+    } catch (IOException | IllegalArgumentException e) {
+      LOGGER.error("Cannot read dataset configuration {}", path, e);
+      return false;
     }
-    return true;
+  }
+
+  private Map<String, String> readMetadata(List<String> lines) {
+    Map<String, String> metadata = new HashMap<>();
+    for (String line : lines) {
+      int separator = line.indexOf('=');
+      if (separator <= 0
+          || metadata.putIfAbsent(line.substring(0, separator), line.substring(separator + 1))
+              != null) {
+        throw new IllegalArgumentException("Malformed or repeated dataset metadata key");
+      }
+    }
+    return metadata;
   }
 }
