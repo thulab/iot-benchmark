@@ -5,7 +5,7 @@ on:
       - master
   workflow_dispatch:
 
-# 发布需要创建 release，并把 commit 回写到 release_history.txt
+# 发布需要创建 release；判重靠查已存在的 release 资产是否齐全，不再回写 release_history.txt
 permissions:
   contents: write
 
@@ -27,8 +27,6 @@ jobs:
       commit_id: ${{ steps.bm-info.outputs.commit_id }}
       commit_id_short: ${{ steps.bm-info.outputs.commit_id_short }}
       commit_time: ${{ steps.bm-info.outputs.commit_time }}
-      commit_user: ${{ steps.bm-info.outputs.commit_user }}
-      last_commit: ${{ steps.bm-info.outputs.last_commit }}
       skip: ${{ steps.decide.outputs.skip }}
     steps:
       # collect sys
@@ -52,29 +50,36 @@ jobs:
           echo "commit_id_short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
           echo "commit_time=$(git log -n1 --pretty='format:%cd' --date=iso)" >> "$GITHUB_OUTPUT"
           echo "commit_user=$(git log -n1 --pretty='format:%an')" >> "$GITHUB_OUTPUT"
-          echo "last_commit=$(tail -n 1 .github/release_history.txt)" >> "$GITHUB_OUTPUT"
-          echo last_commit is $(tail -n 1 .github/release_history.txt)
-      # equal means no update
-      # 交给下游 job 按 skip 输出跳过，不再用 exit 1 让 run 在正常跳过时也变红
+      # 判重：这次提交的 release 已经完整发过就跳过。
+      # 以前是把 SHA 回写 release_history.txt 再和最后一行比，那需要直推 master，
+      # 与「只允许 PR」的分支保护冲突，而且部分腿失败时标记可能已写进去。
+      # 改成直接查 release 的资产数：不齐（有腿失败）就重建补齐，齐全才跳过。
       - name: decide whether to build
         id: decide
         env:
           EVENT_NAME: ${{ github.event_name }}
-          COMMIT_ID: ${{ steps.bm-info.outputs.commit_id }}
-          LAST_COMMIT: ${{ steps.bm-info.outputs.last_commit }}
-          COMMIT_USER: ${{ steps.bm-info.outputs.commit_user }}
+          DATE: ${{ steps.sys-info.outputs.date }}
+          SHORT_SHA: ${{ steps.bm-info.outputs.commit_id_short }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 等于下面 compile.matrix.release_db 的条目数，加模块时同步改
+          EXPECTED_ASSETS: 7
         run: |
-          echo "event: $EVENT_NAME"
-          echo "txt pid: $LAST_COMMIT"
-          echo "res pid: $COMMIT_ID"
-          echo "last commit user: $COMMIT_USER"
-          # 手动触发是「我要重新打一次」，不该被判重挡住
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             echo "manual dispatch, always build"
             echo "skip=false" >> "$GITHUB_OUTPUT"
-          elif [ "$COMMIT_ID" = "$LAST_COMMIT" ] || [ "$COMMIT_USER" = "github-actions[bot]" ]; then
+            exit 0
+          fi
+          tag="${DATE}-${SHORT_SHA}-java17"
+          assets="$(gh api "repos/${REPO}/releases/tags/${tag}" --jq '.assets | length' 2>/dev/null || true)"
+          # release 不存在时 gh 会把错误 JSON 打出来，统一按 0 处理
+          if ! [[ "${assets:-}" =~ ^[0-9]+$ ]]; then assets=0; fi
+          echo "tag=${tag} assets=${assets} expected=${EXPECTED_ASSETS}"
+          if [ "${assets}" -ge "${EXPECTED_ASSETS}" ]; then
+            echo "release already complete, skip rebuild"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
+            echo "release missing or incomplete, build"
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
   #----end----
@@ -202,45 +207,3 @@ jobs:
           done < /tmp/releases.tsv
   #----end----
 
-  #----start----
-  push-commit:
-    runs-on: ubuntu-latest
-    needs: [collect,compile]
-    # 同上：任一腿构建失败就不能把这次提交记成已发布，否则去重会把失败永久掩盖
-    if: needs.collect.result == 'success' && needs.compile.result == 'success' && needs.collect.outputs.skip != 'true'
-    timeout-minutes: 10
-    steps:
-      # checkout iot-benchmark
-      - name: checkout iot-benchmark
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: iot-benchmark
-          fetch-depth: 0
-      # git push commit
-      - name: push commit
-        env:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          cd ${{ github.workspace }}/iot-benchmark
-          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          echo ${{ needs.collect.outputs.commit_id }} >> .github/release_history.txt
-          git add .github/release_history.txt
-          git commit -m "${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}"
-          # 构建期间 master 若前进过，变基后再推；pull 与 push 之间仍可能被人抢先，
-          # 所以推失败就重新变基重试
-          for i in 1 2 3 4 5; do
-            if git push origin HEAD:master; then
-              echo "pushed on attempt $i"
-              exit 0
-            fi
-            echo "push rejected on attempt $i, rebasing"
-            # set -e 下 rebase 失败会直接终止，这里给个明确的失败原因
-            if ! git pull --rebase origin master; then
-              echo "rebase failed on attempt $i"
-              exit 1
-            fi
-          done
-          echo "push failed after 5 attempts"
-          exit 1
-  #----end----
