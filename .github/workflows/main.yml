@@ -5,7 +5,7 @@ on:
       - master
   workflow_dispatch:
 
-# 发布需要创建 release；判重靠查已存在的 release 资产是否齐全，不再回写 release_history.txt
+# 发布需要创建 release；判重靠查已存在的 release 资产是否齐全，不往 master 回写任何文件
 permissions:
   contents: write
 
@@ -51,8 +51,8 @@ jobs:
           echo "commit_time=$(git log -n1 --pretty='format:%cd' --date=iso)" >> "$GITHUB_OUTPUT"
           echo "commit_user=$(git log -n1 --pretty='format:%an')" >> "$GITHUB_OUTPUT"
       # 判重：这次提交的 release 已经完整发过就跳过。
-      # 以前是把 SHA 回写 release_history.txt 再和最后一行比，那需要直推 master，
-      # 与「只允许 PR」的分支保护冲突，而且部分腿失败时标记可能已写进去。
+      # 以前是把 SHA 追加进 .github/release_history.txt（已删除）再和最后一行比，那需要直推 master，
+      # 与「只允许 PR」的分支保护冲突，而且部分腿失败时标记也可能已写进去。
       # 改成直接查 release 的资产数：不齐（有腿失败）就重建补齐，齐全才跳过。
       - name: decide whether to build
         id: decide
