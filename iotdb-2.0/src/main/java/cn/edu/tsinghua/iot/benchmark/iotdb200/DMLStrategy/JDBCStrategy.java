@@ -225,14 +225,19 @@ public class JDBCStrategy extends DMLStrategy {
 
   @Override
   public void close() throws TsdbException {
-    if (ioTDBConnection != null) {
-      ioTDBConnection.close();
-    }
-    if (service != null) {
-      service.shutdownNow();
-    }
-    if (task != null) {
-      task.cancel(true);
+    try {
+      if (ioTDBConnection != null) {
+        ioTDBConnection.close();
+      }
+    } finally {
+      // Shut the executor down even if closing the JDBC connection throws: its worker is a
+      // non-daemon thread that would keep the JVM alive after the workload finishes.
+      if (service != null) {
+        service.shutdownNow();
+      }
+      if (task != null) {
+        task.cancel(true);
+      }
     }
   }
 

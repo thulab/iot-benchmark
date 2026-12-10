@@ -219,10 +219,16 @@ public class IoTDBSession extends IoTDBSessionBase {
       if (ioTDBConnection != null) {
         ioTDBConnection.close();
       }
-      this.service.shutdown();
     } catch (IoTDBConnectionException ioTDBConnectionException) {
       LOGGER.error("Failed to close session.");
       throw new TsdbException(ioTDBConnectionException);
+    } finally {
+      // The executor used for inserts/queries has a non-daemon worker. Shut it down even when
+      // closing the session fails (e.g. the server closed the socket first), otherwise the JVM
+      // stays alive after the final report and the caller waits forever.
+      if (service != null) {
+        service.shutdown();
+      }
     }
   }
 }

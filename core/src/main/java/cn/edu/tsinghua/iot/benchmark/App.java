@@ -67,6 +67,19 @@ public class App {
       default:
         throw new SQLException("Unsupported mode:" + config.getBENCHMARK_WORK_MODE());
     }
-    baseMode.run();
+    int exitCode = 0;
+    try {
+      baseMode.run();
+    } catch (Throwable t) {
+      LOGGER.error("Benchmark failed unexpectedly: ", t);
+      exitCode = 1;
+    } finally {
+      // Last-resort exit: database adapters use non-daemon executor threads that are only stopped
+      // in close(). When close() itself fails (e.g. the server closed the socket first), those
+      // threads survive run() and returning from main would leave the JVM alive forever, blocking
+      // the calling script. System.exit still runs shutdown hooks, so CSVShutdownHook flushes its
+      // files.
+      System.exit(exitCode);
+    }
   }
 }
