@@ -19,6 +19,20 @@ on:
       - ".github/workflows/db-smoke-test.yml"
   workflow_dispatch:
   # 每周一凌晨跑一次 master，兜住上游镜像 tag 漂移这类环境变化。
+  # master 上相关路径变了也跑：直接推 master、或只在 PR 里跑过再合并的分支，
+  # 合并后没人再跑就不知道 master 还绿不绿。
+  push:
+    branches: [master]
+    paths:
+      - "core/**"
+      - "*/src/main/**"
+      - "*/src/assembly/**"
+      - ".mvn/**"
+      - "*/pom.xml"
+      - "pom.xml"
+      - "configuration/**"
+      - ".github/scripts/benchmark-smoke.sh"
+      - ".github/workflows/db-smoke-test.yml"
   schedule:
     - cron: "0 2 * * 1"
 
@@ -27,7 +41,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # PR 上新的推送取消旧的；master 上每个提交都是对已合并代码的独立结论，不互相取消
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   smoke:
