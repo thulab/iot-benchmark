@@ -93,12 +93,45 @@ jobs:
   #----end----
 
   #----start----
-  compile:
+  # 先把空 release 建出来，7 条腿只做上传。
+  # 7 个 ncipollo/release-action 同时建同一个 release 会撞 422 already_exists：
+  # allowUpdates 只覆盖「已存在时走更新」，覆盖不了同时 create 的竞争。
+  prepare-release:
     runs-on: ubuntu-latest
     needs: [collect]
+    if: needs.collect.result == 'success' && needs.collect.outputs.skip != 'true'
+    timeout-minutes: 5
+    steps:
+      - name: Create release ${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}-java17
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}-java17
+          COMMIT_ID: ${{ needs.collect.outputs.commit_id }}
+          COMMIT_TIME: ${{ needs.collect.outputs.commit_time }}
+        run: |
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "release $TAG already exists, legs only upload"
+            exit 0
+          fi
+          # 部分腿失败后重跑时 release 已存在，这里不能把它删了重建，否则旧资产白传
+          notes="$(printf 'Auto build...\n\nCommit Time: %s\nCommit ID: %s\nJava Version: java17\n' "$COMMIT_TIME" "$COMMIT_ID")"
+          # --target 用 collect 输出的完整 commit id：tag 名与 tag 指向取自同一个地方，
+          # 不用 GITHUB_SHA，免得以后 collect 改了 checkout 的 ref 时两者错位
+          if ! gh release create "$TAG" --repo "$REPO" --target "$COMMIT_ID" --title "${TAG%-java17}" --notes "$notes"; then
+            # push 与 dispatch 撞在同一秒时会撞 422 already_exists，再查一次确认
+            gh release view "$TAG" --repo "$REPO" >/dev/null || exit 1
+            echo "release $TAG created concurrently, continue"
+          fi
+  #----end----
+
+  #----start----
+  compile:
+    runs-on: ubuntu-latest
+    needs: [collect, prepare-release]
     # 写了 if 就不再默认叠加 success()，上游被跳过或失败时 outputs 是空串，
     # 只看 skip 会让本 job 在 collect 没跑起来时照样执行，必须显式判断 result
-    if: needs.collect.result == 'success' && needs.collect.outputs.skip != 'true'
+    if: needs.collect.result == 'success' && needs.prepare-release.result == 'success' && needs.collect.outputs.skip != 'true'
     timeout-minutes: 30
     strategy:
       fail-fast: false
