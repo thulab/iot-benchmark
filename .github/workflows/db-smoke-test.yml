@@ -41,7 +41,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # PR 上新的推送取消旧的；master 上每个提交都是对已合并代码的独立结论，不互相取消
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   smoke:

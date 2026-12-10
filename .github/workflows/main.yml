@@ -71,8 +71,16 @@ jobs:
             exit 0
           fi
           tag="${DATE}-${SHORT_SHA}-java17"
-          assets="$(gh api "repos/${REPO}/releases/tags/${tag}" --jq '.assets | length' 2>/dev/null || true)"
-          # release 不存在时 gh 会把错误 JSON 打出来，统一按 0 处理
+          # 只数已上传完成的资产：上传中断会留下 state 不是 uploaded 的残留，按它算会把残缺 release 判成齐全
+          if assets="$(gh api "repos/${REPO}/releases/tags/${tag}" \
+                --jq '[.assets[] | select(.state == "uploaded")] | length' 2>/tmp/gh_err.txt)"; then
+            :
+          else
+            # 404 是正常的「还没发过」；鉴权、限流、5xx 一律按未齐全处理，但要在日志里留痕
+            grep -q "HTTP 404" /tmp/gh_err.txt || echo "::warning::query release ${tag} failed, treat as incomplete: $(cat /tmp/gh_err.txt)"
+            assets=0
+          fi
+          # 404 时 gh 会把错误 JSON 打到 stdout，统一按 0 处理
           if ! [[ "${assets:-}" =~ ^[0-9]+$ ]]; then assets=0; fi
           echo "tag=${tag} assets=${assets} expected=${EXPECTED_ASSETS}"
           if [ "${assets}" -ge "${EXPECTED_ASSETS}" ]; then
