@@ -1,0 +1,427 @@
+name: db-smoke-test
+
+# 每个受支持的数据库：起库 -> 第一轮纯写 -> 第二轮只跑查询 -> 逐行校验结果矩阵。
+# 断言口径：第一轮写入次数/点数与规模吻合（100 设备 × 10 传感器 × LOOP），第二轮 11 类查询
+# 都至少执行过一次且整体查到数据，任一行 failOperation/failPoint 非 0 即红（matrix 里
+# allow_fail_ops 声明的已知不支持项除外）。脚本见 .github/scripts/benchmark-smoke.sh。
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - "core/**"
+      - "*/src/main/**"
+      - "*/src/assembly/**"
+      - ".mvn/**"
+      - "*/pom.xml"
+      - "pom.xml"
+      - "configuration/**"
+      - ".github/scripts/benchmark-smoke.sh"
+      - ".github/workflows/db-smoke-test.yml"
+  workflow_dispatch:
+  # 每周一凌晨跑一次 master，兜住上游镜像 tag 漂移这类环境变化。
+  # master 上相关路径变了也跑：直接推 master、或只在 PR 里跑过再合并的分支，
+  # 合并后没人再跑就不知道 master 还绿不绿。
+  push:
+    branches: [master]
+    paths:
+      - "core/**"
+      - "*/src/main/**"
+      - "*/src/assembly/**"
+      - ".mvn/**"
+      - "*/pom.xml"
+      - "pom.xml"
+      - "configuration/**"
+      - ".github/scripts/benchmark-smoke.sh"
+      - ".github/workflows/db-smoke-test.yml"
+  schedule:
+    - cron: "0 2 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # PR 上新的推送取消旧的；master 上每个提交都是对已合并代码的独立结论，不互相取消
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  smoke:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # 12 条腿同时冷启动会把 Maven Central 打到限流（main.yml 记过同类问题），
+      # 限 4 路并行，配合构建步的重试与按模块缓存。
+      max-parallel: 4
+      matrix:
+        include:
+          - name: iotdb-2.0
+            module: iotdb-2.0
+            image: apache/iotdb:2.0.12-standalone
+            docker_args: -p 16667:6667 -e dn_rpc_address=0.0.0.0
+            wait_port: 16667
+            ready_log: DataNode is set up successfully
+            conf: |
+              DB_SWITCH=IoTDB-200-SESSION_BY_TABLET
+              HOST=127.0.0.1
+              PORT=16667
+              USERNAME=root
+              PASSWORD=root
+              DB_NAME=test
+
+          - name: iotdb-1.3
+            module: iotdb-1.3
+            image: apache/iotdb:1.3.7-standalone
+            docker_args: -p 16668:6667 -e dn_rpc_address=0.0.0.0
+            wait_port: 16668
+            ready_log: DataNode is set up successfully
+            conf: |
+              DB_SWITCH=IoTDB-130-SESSION_BY_TABLET
+              HOST=127.0.0.1
+              PORT=16668
+              USERNAME=root
+              PASSWORD=root
+              DB_NAME=test
+
+          - name: influxdb
+            module: influxdb
+            image: influxdb:1.12.4
+            docker_args: -p 18086:8086
+            wait_port: 18086
+            # 端口由 docker-proxy 先接受，/ping 204 才说明实例能应答。
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if curl -fsS http://127.0.0.1:18086/ping >/dev/null 2>&1; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "InfluxDB 1.x 未就绪" >&2
+              exit 1
+            conf: |
+              DB_SWITCH=InfluxDB
+              HOST=127.0.0.1
+              PORT=18086
+              DB_NAME=test
+
+          - name: influxdb-2.0
+            module: influxdb-2.0
+            # 模块没有实现按时间倒序的分组查询，冒烟里豁免（其余操作仍必须全绿）。
+            allow_fail_ops: GROUP_BY_DESC
+            image: influxdb:2.10.3
+            docker_args: >-
+              -p 18087:8086
+              -e DOCKER_INFLUXDB_INIT_MODE=setup
+              -e DOCKER_INFLUXDB_INIT_USERNAME=admin
+              -e DOCKER_INFLUXDB_INIT_PASSWORD=admin12345
+              -e DOCKER_INFLUXDB_INIT_ORG=bench
+              -e DOCKER_INFLUXDB_INIT_BUCKET=test
+              -e DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=bench-token-12345
+            wait_port: 18087
+            # 端口先于 HTTP 服务就绪，等 /health 返回 200 再压，否则首写 EOF。
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if curl -fsS http://127.0.0.1:18087/health >/dev/null 2>&1; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "InfluxDB 2.x 未就绪" >&2
+              exit 1
+            conf: |
+              DB_SWITCH=InfluxDB-2.x
+              HOST=127.0.0.1
+              PORT=18087
+              USERNAME=admin
+              PASSWORD=admin12345
+              TOKEN=bench-token-12345
+              INFLUXDB_ORG=bench
+              DB_NAME=test
+
+          - name: cnosdb
+            module: cnosdb
+            image: cnosdb/cnosdb:community-2026-12-09
+            docker_args: -p 18902:8902
+            wait_port: 18902
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if curl -fsS http://127.0.0.1:18902/api/v1/ping >/dev/null 2>&1; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "CnosDB 未就绪" >&2
+              exit 1
+            conf: |
+              DB_SWITCH=CnosDB
+              HOST=127.0.0.1
+              PORT=18902
+              USERNAME=root
+              DB_NAME=test
+
+          - name: tdengine-3.0
+            module: tdengine-3.0
+            image: tdengine/tdengine:3.3.6.13
+            # host 网络下 entrypoint 的 `taosd -C` 会卡住起不来，改端口映射；
+            # TAOS_FQDN=localhost 让 taosd 把 endpoint 报成 localhost:6030，客户端可从宿主回连。
+            docker_args: >-
+              -p 6030:6030
+              -p 6041:6041
+              -e TAOS_FQDN=localhost
+              -e TDENGINE_REPLICA=1
+            wait_port: 6030
+            # 模块用 jdbc:TAOS:// 原生驱动，需要 libtaos。taos-JDBC 的 native 驱动要在 java.library.path 里找到 libtaos，
+            # 从被测镜像里取同版本的客户端库，避免依赖 taosdata.com 的下载站。
+            client_setup: |
+              mkdir -p /tmp/tdlibs
+              docker create --name tdlibs "$IMAGE" >/dev/null
+              # 镜像里的 /usr/lib/libtaos.so.1 是指向 /usr/local/taos/driver 的软链，
+              # docker cp 会把这个悬空软链原样拷出来，所以直接拷真实驱动目录。
+              docker cp tdlibs:/usr/local/taos/driver/. /tmp/tdlibs/
+              docker rm -f tdlibs >/dev/null
+              ln -sf "$(cd /tmp/tdlibs && ls libtaos.so.3.* | head -1)" /tmp/tdlibs/libtaos.so
+              ln -sf "$(cd /tmp/tdlibs && ls libtaosnative.so.3.* | head -1)" /tmp/tdlibs/libtaosnative.so
+              echo "LD_LIBRARY_PATH=/tmp/tdlibs" >> "$GITHUB_ENV"
+              # libtaos 初始化时会往 /var/log/taos、/etc/taos 写日志与配置，
+              # 非 root 运行时报 JNI ERROR (0x2354): Permission denied，先把目录交给当前用户。
+              sudo mkdir -p /var/log/taos /etc/taos
+              sudo chown -R "$(id -u):$(id -g)" /var/log/taos /etc/taos
+              # libtaos 的 PT_GNU_STACK 带 PF_X（要求可执行栈），新内核/glibc 会拒绝，
+              # 报 cannot enable executable stack ... Invalid argument。
+              # 直接改 ELF 程序头把 PF_X 清掉，不依赖 execstack 包。
+              python3 - <<'PYEOF'
+              import glob, struct
+              for path in glob.glob('/tmp/tdlibs/*.so.*'):
+                  data = bytearray(open(path, 'rb').read())
+                  phoff = struct.unpack_from('<Q', data, 0x20)[0]
+                  phentsize = struct.unpack_from('<H', data, 0x36)[0]
+                  phnum = struct.unpack_from('<H', data, 0x38)[0]
+                  for i in range(phnum):
+                      off = phoff + i * phentsize
+                      if struct.unpack_from('<I', data, off)[0] == 0x6474e551:
+                          flags = struct.unpack_from('<I', data, off + 4)[0]
+                          struct.pack_into('<I', data, off + 4, flags & ~0x1)
+                          print(f'cleared execstack: {path} ({flags:#x} -> {flags & ~0x1:#x})')
+                  open(path, 'wb').write(data)
+              PYEOF
+              ls -lL /tmp/tdlibs | head
+            # 6030 由 taosd 早期监听，mnode 起来之前建库会失败；用 6041 的 REST 探活。
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if curl -fsS -u root:taosdata "http://127.0.0.1:6041/rest/sql" -d 'show databases' \
+                  | grep -q '"code":0'; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "TDengine 未就绪" >&2
+              exit 1
+            conf: |
+              DB_SWITCH=TDengine-3
+              HOST=127.0.0.1
+              PORT=6030
+              USERNAME=root
+              PASSWORD=taosdata
+              DB_NAME=test
+              # 单节点容器只有 1 个 dnode，建库默认 REPLICA 3 会报 Out of dnodes。
+              TDENGINE_REPLICA=1
+
+          - name: questdb
+            module: questdb
+            # QuestDB 不支持 ORDER BY ... DESC 的分组时间聚合，豁免这一项。
+            allow_fail_ops: GROUP_BY_DESC
+            image: questdb/questdb:10.2.0
+            docker_args: -p 18812:8812 -p 18900:9000
+            wait_port: 18812
+            # 8812 的 PG 端口先于 HTTP 服务可用，用 9000 的 /exec 探活，避免首连 EOF。
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if curl -fsS -G "http://127.0.0.1:18900/exec" --data-urlencode "query=select 1" >/dev/null 2>&1; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "QuestDB 未就绪" >&2
+              exit 1
+            conf: |
+              DB_SWITCH=QuestDB
+              HOST=127.0.0.1
+              PORT=18812
+              USERNAME=admin
+              PASSWORD=quest
+              DB_NAME=test
+
+          - name: timescaledb
+            module: timescaledb
+            # 模块没有实现按时间倒序的分组查询，冒烟里豁免。
+            allow_fail_ops: GROUP_BY_DESC
+            image: timescale/timescaledb:2.32.2-pg18
+            docker_args: -p 15432:5432 -e POSTGRES_PASSWORD=postgres
+            wait_port: 15432
+            # 端口先于实例就绪打开，用 pg_isready 确认真正能接受连接。
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if docker exec "$CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
+                  break
+                fi
+                if [ "$i" -eq 40 ]; then echo "TimescaleDB 未就绪" >&2; exit 1; fi
+                sleep 3
+              done
+              docker exec "$CONTAINER" psql -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='test'" \
+                | grep -q 1 || docker exec "$CONTAINER" psql -U postgres -c "CREATE DATABASE test"
+            conf: |
+              DB_SWITCH=TimescaleDB
+              HOST=127.0.0.1
+              PORT=15432
+              USERNAME=postgres
+              PASSWORD=postgres
+              DB_NAME=test
+
+          - name: victoriametrics
+            module: victoriametrics
+            image: victoriametrics/victoria-metrics:v1.158.0
+            docker_args: -p 18428:8428
+            wait_port: 18428
+            # 模块没有实现按时间倒序的分组查询（query_range 缺 [range] 后缀直接 4xx），豁免该项。
+            allow_fail_ops: GROUP_BY_DESC
+            # 默认只保留 1 个月，写 2022 年起始时间的数据会被直接丢弃，起始时间用当前时刻。
+            start_time_now: true
+            # 数据先落在内存缓冲里，两轮之间 force_flush 一次再查。
+            flush_cmd: curl -fsS "http://127.0.0.1:18428/internal/force_flush" >/dev/null || true
+            # /health 返回 OK 才说明 vminsert/vmselect 已经起来。
+            setup_cmd: |
+              for i in $(seq 1 40); do
+                if curl -fsS http://127.0.0.1:18428/health 2>/dev/null | grep -q OK; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "VictoriaMetrics 未就绪" >&2
+              exit 1
+            conf: |
+              DB_SWITCH=VictoriaMetrics
+              HOST=127.0.0.1
+              PORT=18428
+              DB_NAME=test
+
+          - name: mssqlserver
+            module: mssqlserver
+            # 模块没有实现按时间倒序的分组查询，冒烟里豁免。
+            allow_fail_ops: GROUP_BY_DESC
+            image: mcr.microsoft.com/mssql/server:2025-CU9-ubuntu-22.04
+            docker_args: >-
+              -p 11433:1433
+              -e ACCEPT_EULA=Y
+              -e MSSQL_SA_PASSWORD=Benchmark!Passw0rd
+            wait_port: 11433
+            # 模块连默认库 test，镜像启动后先建库；实例初始化比端口监听慢，这里重试。
+            setup_cmd: |
+              sqlcmd_bin=/opt/mssql-tools18/bin/sqlcmd
+              docker exec "$CONTAINER" test -x "$sqlcmd_bin" || sqlcmd_bin=/opt/mssql-tools/bin/sqlcmd
+              for i in $(seq 1 30); do
+                if docker exec "$CONTAINER" "$sqlcmd_bin" -S localhost -U sa -P 'Benchmark!Passw0rd' -C \
+                  -Q "IF DB_ID('test') IS NULL CREATE DATABASE test"; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              echo "SQL Server 建库失败" >&2
+              exit 1
+            conf: |
+              DB_SWITCH=MsSqlServer
+              HOST=127.0.0.1
+              PORT=11433
+              USERNAME=sa
+              PASSWORD=Benchmark!Passw0rd
+              DB_NAME=test
+
+          - name: dolphindb-3.0
+            module: dolphindb-3.0
+            # 模块的查询路径在这个规模下基本都返回空（TIME_RANGE/GROUP_BY 0 点），
+            # 是模块自身待修的问题，不是这次改 CI 引入的；先只验证「查询不报错」。
+            require_query_points: false
+            image: dolphindb/dolphindb:v3.00.6.4
+            # 镜像自带社区版 license（2 核 8G），hostname 必须固定。
+            docker_args: >-
+              -p 18849:8848
+              --cpus=2
+              -m 8g
+              --hostname iot-benchmark-dolphindb
+            wait_port: 18849
+            # 8848 是 HTTP API 端口，实例初始化完成前就会监听；社区版 HTTP 接口要
+            # 先登录才能建会话，没有便宜且稳定的探针，用固定等待兜底。连不上时压测会
+            # 直接失败，不会假通过；等待时间按镜像冷启动实测取 60 秒。
+            settle_seconds: 60
+            conf: |
+              DB_SWITCH=DolphinDB-3-MTW
+              HOST=127.0.0.1
+              PORT=18849
+              USERNAME=admin
+              PASSWORD=123456
+              DB_NAME=test
+
+          - name: sqlite
+            module: sqlite
+            # 嵌入式库，不需要容器。
+            image: ""
+            # 模块没有实现按时间倒序的分组查询，冒烟里豁免。
+            allow_fail_ops: GROUP_BY_DESC
+            docker_args: ""
+            wait_port: ""
+            conf: |
+              DB_SWITCH=SQLite
+              DB_NAME=test
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'zulu'
+          java-version: "17"
+
+      # 照 main.yml 的做法按模块分键缓存依赖：12 条腿各存各的，避免同一把 key 互相覆盖。
+      - name: Restore maven repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-smoke-${{ runner.os }}-${{ matrix.module }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-smoke-${{ runner.os }}-${{ matrix.module }}-
+
+      - name: Build ${{ matrix.module }}
+        env:
+          MAVEN_OPTS: -Daether.connector.http.retryHandler.count=5
+        run: |
+          for attempt in 1 2 3; do
+            if mvn -B -pl "${{ matrix.module }}" -am package -DskipTests; then
+              exit 0
+            fi
+            echo "构建失败，第 ${attempt} 次，30 秒后重试"
+            sleep 30
+          done
+          exit 1
+
+      - name: Install database client
+        if: ${{ matrix.client_setup != '' }}
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: ${{ matrix.client_setup }}
+
+      - name: Smoke test
+        env:
+          MODULE: ${{ matrix.module }}
+          IMAGE: ${{ matrix.image }}
+          DOCKER_ARGS: ${{ matrix.docker_args }}
+          WAIT_PORT: ${{ matrix.wait_port }}
+          READY_LOG: ${{ matrix.ready_log }}
+          SETUP_CMD: ${{ matrix.setup_cmd }}
+          SETTLE_SECONDS: ${{ matrix.settle_seconds }}
+          ALLOW_FAIL_OPS: ${{ matrix.allow_fail_ops }}
+          FLUSH_CMD: ${{ matrix.flush_cmd }}
+          SMOKE_START_TIME_NOW: ${{ matrix.start_time_now }}
+          REQUIRE_QUERY_POINTS: ${{ matrix.require_query_points }}
+          SMOKE_CONF: ${{ matrix.conf }}
+        run: bash .github/scripts/benchmark-smoke.sh
+

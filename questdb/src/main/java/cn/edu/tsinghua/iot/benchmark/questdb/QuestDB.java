@@ -168,13 +168,15 @@ public class QuestDB implements IDatabase {
           }
           // 声明主要的部分
           create.append(") timestamp(ts) ");
-          create.append("PARTITION BY MONTH WITH maxUncommittedRows=250000, commitLag=240s");
+          // commitLag 在 QuestDB 7.3 起被移除，新版本会直接报 unrecognized commitLag；
+          // 只保留各版本都认的 maxUncommittedRows，lag 走服务端默认值。
+          create.append("PARTITION BY MONTH WITH maxUncommittedRows=250000");
           statement.addBatch(create.toString());
         }
         statement.executeBatch();
       } catch (SQLException e) {
         // ignore if already has the time series
-        LOGGER.error("Register TaosDB schema failed because ", e);
+        LOGGER.error("Register QuestDB schema failed because ", e);
         throw new TsdbException(e);
       }
     }
@@ -442,7 +444,8 @@ public class QuestDB implements IDatabase {
   }
 
   private static String addGroupByClause(String sqlHeader, long timeGranularity) {
-    return sqlHeader + " GROUP BY ts(" + timeGranularity + ")";
+    // QuestDB 7.3 起移除了 ts(n) 函数，统一用 SAMPLE BY；T 后缀表示毫秒。
+    return sqlHeader + " SAMPLE BY " + timeGranularity + "T";
   }
 
   /**

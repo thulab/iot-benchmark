@@ -4,110 +4,188 @@ on:
     branches:
       - master
   workflow_dispatch:
+
+# 发布需要创建 release；判重靠查已存在的 release 资产是否齐全，不往 master 回写任何文件
+permissions:
+  contents: write
+
+# 同一分支上的发布串行执行，避免两次发布抢同一个 tag 和标记文件
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   #----start----
   collect:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # release 与回写都必须落在 master 上：workflow_dispatch 可以选分支，
+    # 从其他分支触发时会构建该分支的提交却把记录写进 master，直接不跑
+    if: github.ref == 'refs/heads/master'
     outputs:
       date: ${{ steps.sys-info.outputs.date }}
       commit_id: ${{ steps.bm-info.outputs.commit_id }}
       commit_id_short: ${{ steps.bm-info.outputs.commit_id_short }}
       commit_time: ${{ steps.bm-info.outputs.commit_time }}
-      commit_user: ${{ steps.bm-info.outputs.commit_user }}
-      last_commit: ${{ steps.bm-info.outputs.last_commit }}
+      skip: ${{ steps.decide.outputs.skip }}
     steps:
       # collect sys
       - name: collect common info
         shell: bash
         id: sys-info
-        run: echo "date=$(date +"%Y-%m-%d")" >> $GITHUB_OUTPUT
+        # release tag 用北京时间，避免凌晨 0-8 点发的版本被标成前一天
+        run: echo "date=$(TZ=Asia/Shanghai date +%Y-%m-%d)" >> $GITHUB_OUTPUT
       # checkout iot-benchmark
       - name: checkout iot-benchmark
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: iot-benchmark
-          repository: 'thulab/iot-benchmark'
-          ref: 'master'
-          fetch-depth: 0
       # collect iot-benchmark
       - name: collect Benchmark information
         id: bm-info
         run: |
           cd ${{ github.workspace }}/iot-benchmark
-          echo "commit_id=$( git rev-parse HEAD )" >> "$GITHUB_OUTPUT"
+          echo "commit_id=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo commit_id is $(git rev-parse HEAD)
-          echo "commit_id_short=$( git rev-parse --short HEAD )" >> "$GITHUB_OUTPUT"
+          echo "commit_id_short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
           echo "commit_time=$(git log -n1 --pretty='format:%cd' --date=iso)" >> "$GITHUB_OUTPUT"
-          echo "commit_user=$(git log | head -n 2 | tail -n 1 | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
-          echo "last_commit=$(cat .github/release_history.txt | tail -n 1)" >> "$GITHUB_OUTPUT"
-          echo last_commit is $(cat .github/release_history.txt | tail -n 1)
-      # compare
-      - name: check check's results
+          echo "commit_user=$(git log -n1 --pretty='format:%an')" >> "$GITHUB_OUTPUT"
+      # 判重：这次提交的 release 已经完整发过就跳过。
+      # 以前是把 SHA 追加进 .github/release_history.txt（已删除）再和最后一行比，那需要直推 master，
+      # 与「只允许 PR」的分支保护冲突，而且部分腿失败时标记也可能已写进去。
+      # 改成直接查 release 的资产数：不齐（有腿失败）就重建补齐，齐全才跳过。
+      - name: decide whether to build
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DATE: ${{ steps.sys-info.outputs.date }}
+          SHORT_SHA: ${{ steps.bm-info.outputs.commit_id_short }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 等于下面 compile.matrix.release_db 的条目数，加模块时同步改
+          EXPECTED_ASSETS: 7
         run: |
-          echo "txt pid: ${{ steps.bm-info.outputs.last_commit }}"
-          echo "res pid: ${{ steps.bm-info.outputs.commit_id }}"
-          echo "last commit user: ${{ steps.bm-info.outputs.commit_user }}"
-      # equal means no update
-      # "exit 0" is exits normally，"exit other" is exception exit
-      - name: check check's results
-        if: ${{ steps.bm-info.outputs.commit_id == steps.bm-info.last_commit || steps.bm-info.outputs.commit_user == 'github-actions[bot]' }}
-        run: exit 1
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "manual dispatch, always build"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag="${DATE}-${SHORT_SHA}-java17"
+          # 只数已上传完成的资产：上传中断会留下 state 不是 uploaded 的残留，按它算会把残缺 release 判成齐全
+          if assets="$(gh api "repos/${REPO}/releases/tags/${tag}" \
+                --jq '[.assets[] | select(.state == "uploaded")] | length' 2>/tmp/gh_err.txt)"; then
+            :
+          else
+            # 404 是正常的「还没发过」；鉴权、限流、5xx 一律按未齐全处理，但要在日志里留痕
+            grep -q "HTTP 404" /tmp/gh_err.txt || echo "::warning::query release ${tag} failed, treat as incomplete: $(cat /tmp/gh_err.txt)"
+            assets=0
+          fi
+          # 404 时 gh 会把错误 JSON 打到 stdout，统一按 0 处理
+          if ! [[ "${assets:-}" =~ ^[0-9]+$ ]]; then assets=0; fi
+          echo "tag=${tag} assets=${assets} expected=${EXPECTED_ASSETS}"
+          if [ "${assets}" -ge "${EXPECTED_ASSETS}" ]; then
+            echo "release already complete, skip rebuild"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release missing or incomplete, build"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+  #----end----
+
+  #----start----
+  # 先把空 release 建出来，7 条腿只做上传。
+  # 7 个 ncipollo/release-action 同时建同一个 release 会撞 422 already_exists：
+  # allowUpdates 只覆盖「已存在时走更新」，覆盖不了同时 create 的竞争。
+  prepare-release:
+    runs-on: ubuntu-latest
+    needs: [collect]
+    if: needs.collect.result == 'success' && needs.collect.outputs.skip != 'true'
+    timeout-minutes: 5
+    steps:
+      - name: Create release ${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}-java17
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}-java17
+          COMMIT_ID: ${{ needs.collect.outputs.commit_id }}
+          COMMIT_TIME: ${{ needs.collect.outputs.commit_time }}
+        run: |
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "release $TAG already exists, legs only upload"
+            exit 0
+          fi
+          # 部分腿失败后重跑时 release 已存在，这里不能把它删了重建，否则旧资产白传
+          notes="$(printf 'Auto build...\n\nCommit Time: %s\nCommit ID: %s\nJava Version: java17\n' "$COMMIT_TIME" "$COMMIT_ID")"
+          # --target 用 collect 输出的完整 commit id：tag 名与 tag 指向取自同一个地方，
+          # 不用 GITHUB_SHA，免得以后 collect 改了 checkout 的 ref 时两者错位
+          if ! gh release create "$TAG" --repo "$REPO" --target "$COMMIT_ID" --title "${TAG%-java17}" --notes "$notes"; then
+            # push 与 dispatch 撞在同一秒时会撞 422 already_exists，再查一次确认
+            gh release view "$TAG" --repo "$REPO" >/dev/null || exit 1
+            echo "release $TAG created concurrently, continue"
+          fi
   #----end----
 
   #----start----
   compile:
     runs-on: ubuntu-latest
-    needs: [collect]
+    needs: [collect, prepare-release]
+    # 写了 if 就不再默认叠加 success()，上游被跳过或失败时 outputs 是空串，
+    # 只看 skip 会让本 job 在 collect 没跑起来时照样执行，必须显式判断 result
+    if: needs.collect.result == 'success' && needs.prepare-release.result == 'success' && needs.collect.outputs.skip != 'true'
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       max-parallel: 20
       matrix:
         java_version: [ 17 ]
-        release_db: [ iotdb-1.3,iotdb-2.0,influxdb,influxdb-2.0,timescaledb,timescaledb-cluster ]
+        release_db: [ iotdb-1.3,iotdb-2.0,influxdb,influxdb-2.0,timescaledb,timescaledb-cluster,all-in-one ]
     steps:
+      # checkout iot-benchmark（默认即触发本次 run 的仓库与提交）
+      # 放在 set java 之前，让 maven 缓存的依赖哈希能读到 pom.xml
+      - name: Checkout iot-benchmark
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: iot-benchmark
       # set java
       - name: Set java ${{ matrix.java_version }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'zulu'
           java-version: ${{ matrix.java_version }}
-      # checkout iot-benchmark
-      - name: Checkout iot-benchmark
-        uses: actions/checkout@v4
+      # 缓存 maven 本地仓库。
+      # 不用 setup-java 的 cache: maven：它的 key 只含所有 pom 的哈希，依赖一变整棵树重新下；
+      # 本 workflow 在 master 推送时 7 条腿同时冷启动，会打到 central 的 429。
+      # 这里 key 按「模块 + JDK + 缓存版本 + pom 哈希」分段：模块段避免 influxdb 与 influxdb-2.0、
+      # timescaledb 与 timescaledb-cluster 这类前缀互相命中；jdk 段为将来加第二个 JDK 留出隔离；
+      # v1 段是手工整体 bust 用的开关（改 v2 即全部作废）。restore-keys 由近到远回退，
+      # pom 变了先复用同模块上一版缓存、只补新增依赖，跨模块那条只作最后兜底（Maven 会补齐缺失项）。
+      - name: Restore maven repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: iot-benchmark
-          repository: 'thulab/iot-benchmark'
-          ref: 'master'
-          fetch-depth: 0
-      # checkout & compile iotdb — no longer needed since iotdb-2.0 now
-      # uses released version 2.0.8 from Maven Central
-      # - name: Checkout iotdb
-      #   uses: actions/checkout@v4
-      #   if: ${{ matrix.release_db == 'iotdb-2.0' }}
-      #   with:
-      #     path: iotdb
-      #     repository: 'apache/iotdb'
-      #     ref: 'master'
-      #     fetch-depth: 0
-      # - name: Compile iotdb
-      #   if: ${{ matrix.release_db == 'iotdb-2.0' }}
-      #   run: |
-      #     cd ${{ github.workspace }}/iotdb
-      #     mvn clean
-      #     mvn install -DskipTests -am -pl iotdb-client/session
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ matrix.release_db }}-jdk${{ matrix.java_version }}-v1-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ matrix.release_db }}-jdk${{ matrix.java_version }}-v1-
+            maven-${{ runner.os }}-${{ matrix.release_db }}-jdk${{ matrix.java_version }}-
+            maven-${{ runner.os }}-
       # compile benchmark
       - name: Build benchmark binaries
         id: compile-benchmark
+        env:
+          # resolver 1.9.x（Maven 3.9）默认对 429/503 重试 3 次，退避间隔 5s 起按次数递增、
+          # 上限 300s，并优先采用响应的 Retry-After；这里只把次数提到 5，间隔沿用默认。
+          MAVEN_OPTS: -Daether.connector.http.retryHandler.count=5
         run: |
           cd ${{ github.workspace }}/iot-benchmark
-          git checkout ${{ needs.collect.outputs.commit_id }}
-          mvn clean package -DskipTests -am -pl core,${{ matrix.release_db }}
+          # 留下实际使用的 Maven / resolver 版本，重试行为依赖它
+          mvn -v
+          mvn -B clean package -DskipTests -am -pl core,${{ matrix.release_db }}
           mv ${{ github.workspace }}/iot-benchmark/${{ matrix.release_db }}/target/iot-benchmark-${{ matrix.release_db }}.zip ${{ github.workspace }}/iot-benchmark-${{ matrix.release_db }}-java${{ matrix.java_version }}.zip
           ls -l ${{ github.workspace }}
           du -s ${{ github.workspace }}/iot-benchmark-${{ matrix.release_db }}-java${{ matrix.java_version }}.zip
       #---upload
       - name: Upload iot-benchmark-${{ matrix.release_db }}-java${{ matrix.java_version }}.zip using ${{ matrix.java_version }}
-        uses: ncipollo/release-action@v1
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           name: ${{ needs.collect.outputs.date }} ${{ needs.collect.outputs.commit_id_short }} java${{ matrix.java_version }}
@@ -125,28 +203,48 @@ jobs:
   #----end----
 
   #----start----
-  push-commit:
+  # 同一波发布只留最新一个：新 release 出现时，删掉它之前 BURST_DAYS 天内发布的旧 release。
+  # 用连续时间而不是自然周遭界，周日和周一发的两个不会因为跨周都被留下；
+  # 间隔超过 BURST_DAYS 的视为不同批次，各留各的。只删 release 不动 tag。
+  prune-releases:
     runs-on: ubuntu-latest
     needs: [collect,compile]
+    # 构建没成功就不清，免得把上一批的产物删了却什么也没发出来
+    if: needs.collect.result == 'success' && needs.compile.result == 'success' && needs.collect.outputs.skip != 'true'
+    timeout-minutes: 10
+    env:
+      BURST_DAYS: 3
     steps:
-      # checkout iot-benchmark
-      - name: checkout iot-benchmark
-        uses: actions/checkout@v4
-        with:
-          path: iot-benchmark
-          repository: 'thulab/iot-benchmark'
-          ref: 'master'
-          fetch-depth: 0
-      # git push commit
-      - name: push commit
+      - name: Delete older releases of the same burst
         env:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          CURRENT_TAG: ${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}-java17
         run: |
-          cd ${{ github.workspace }}/iot-benchmark
-          git config --local user.email "${{ secrets.MAIL_FOR_BOT }}"
-          git config --local user.name "github-actions[bot]"
-          echo ${{ needs.collect.outputs.commit_id }} >> .github/release_history.txt
-          git add .github/release_history.txt
-          git commit -m "${{ needs.collect.outputs.date }}-${{ needs.collect.outputs.commit_id_short }}"
-          git push -u origin master
+          java_suffix="${CURRENT_TAG##*-java}"
+          # 只处理本 workflow 打出来的 tag 且发布者是 bot，别人手工发的 release 一概不碰
+          gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | [.id, .tag_name, .author.login, .created_at] | @tsv' > /tmp/releases.tsv
+          cur_ts=$(awk -F'\t' -v t="$CURRENT_TAG" '$2 == t {print $4}' /tmp/releases.tsv | head -n 1)
+          if [ -z "$cur_ts" ]; then
+            echo "release $CURRENT_TAG not visible yet, nothing to prune"
+            exit 0
+          fi
+          cur_ts=$(date -u -d "$cur_ts" +%s)
+          echo "current_tag=$CURRENT_TAG burst_days=$BURST_DAYS"
+          while IFS=$'\t' read -r id tag who created; do
+            # 短 SHA 不一定是 7 位（仓库大了 git 会给 8 位），别写死
+            if ! [[ "$tag" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7,40}-java([0-9]+)$ ]]; then
+              continue
+            fi
+            if [ "${BASH_REMATCH[1]}" != "$java_suffix" ]; then continue; fi
+            if [ "$tag" = "$CURRENT_TAG" ]; then continue; fi
+            if [ "$who" != "github-actions[bot]" ]; then continue; fi
+            ts=$(date -u -d "$created" +%s)
+            if [ "$ts" -ge "$cur_ts" ]; then continue; fi
+            if [ $(( (cur_ts - ts) / 86400 )) -ge "$BURST_DAYS" ]; then continue; fi
+            echo "deleting older release: $tag (within $BURST_DAYS days)"
+            gh api -X DELETE "repos/$REPO/releases/$id"
+          done < /tmp/releases.tsv
   #----end----
+

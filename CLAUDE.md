@@ -37,7 +37,9 @@ Spotless runs automatically during `validate` phase. On JDK <= 11, spotless is s
 - **`core-test.yml`** — `mvn -B test -pl core` on JDK 17. Any new core unit test must pass here.
 - **`spotless.yml`** — `mvn spotless:check`. Run `mvn spotless:apply` locally before pushing.
 
-`main.yml` is a release-artifact build (matrix over `iotdb-1.3`, `iotdb-2.0`, `influxdb`, `influxdb-2.0`, `timescaledb`, `timescaledb-cluster`) triggered on master pushes, not a PR gate.
+- **`db-smoke-test.yml`** — 12 个模块各起一个数据库容器，用发行包跑两轮：第一轮纯写（100 设备 × 10 传感器 × 6 轮 = 6000 点），第二轮只跑 11 类查询。断言：第一轮写入次数/点数与生效配置算出的规模吻合；第二轮每类查询至少执行一次、`TIME_RANGE` 至少返回一个数据点；除 matrix 里 `allow_fail_ops` 声明的已知不支持项外，任何 `failOperation`/`failPoint` 非 0 都判红。PR 与 master 推送命中 `core/**`、`*/src/main/**`、`*/pom.xml`、`configuration/**` 或本工作流/脚本时触发，也可手动 dispatch；每周一另跑一次 master，用来发现上游镜像漂移这类环境变化。脚本 `.github/scripts/benchmark-smoke.sh` 可本地复跑。
+
+`main.yml` is a release-artifact build (matrix over `iotdb-1.3`, `iotdb-2.0`, `influxdb`, `influxdb-2.0`, `timescaledb`, `timescaledb-cluster`, `all-in-one`) triggered on master pushes, not a PR gate. 判重靠 `gh api repos/:r/releases/tags/<date>-<short>-java17` 的资产数（等于矩阵腿数才算完整，否则重建补齐），不往 master 回写任何文件；手动 dispatch 一律强制构建。
 
 ## Running a Benchmark
 
