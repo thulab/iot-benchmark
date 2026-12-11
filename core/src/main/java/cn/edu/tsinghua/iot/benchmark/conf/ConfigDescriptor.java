@@ -91,6 +91,7 @@ public class ConfigDescriptor {
       Properties properties = new Properties();
       try {
         properties.load(inputStream);
+        config.setIOTDB_TEST_INSERT_STAGE(properties.getProperty("IOTDB_TEST_INSERT_STAGE", ""));
         config.setIoTDB_DIALECT_MODE(
             SQLDialect.getSQLDialect(
                 properties.getProperty("IoTDB_DIALECT_MODE", config.getIoTDB_DIALECT_MODE() + "")));
@@ -773,6 +774,7 @@ public class ConfigDescriptor {
       result = false;
     }
     result &= checkDatabaseTableDeviceRelationship();
+    result &= checkTestInsertStage();
     result &= checkDeviceNumPerWrite();
     result &= checkTag();
     if (config.getIOTDB_THRIFT_MAX_FRAME_SIZE() <= 0) {
@@ -942,6 +944,40 @@ public class ConfigDescriptor {
     return true;
   }
 
+  private boolean checkTestInsertStage() {
+    String stage = config.getIOTDB_TEST_INSERT_STAGE();
+    switch (stage) {
+      case "":
+        return true;
+      case "UNTIL_RPC_PROCESSED":
+      case "UNTIL_DECODED":
+      case "UNTIL_ANALYZED":
+      case "UNTIL_PLANNED":
+      case "UNTIL_WRITE_TARGET_RECEIVED":
+        break;
+      default:
+        LOGGER.error("Unknown IOTDB_TEST_INSERT_STAGE: {}", stage);
+        return false;
+    }
+    DBSwitch db = config.getDbConfig().getDB_SWITCH();
+    if (db != DBSwitch.DB_IOT_200_SESSION_BY_RECORD
+        && db != DBSwitch.DB_IOT_200_SESSION_BY_RECORDS
+        && db != DBSwitch.DB_IOT_200_SESSION_BY_TABLET) {
+      LOGGER.error("IOTDB_TEST_INSERT_STAGE requires an IoTDB-200 Session DB_SWITCH");
+      return false;
+    }
+    if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE && config.isVECTOR()) {
+      LOGGER.error("Tree-model IOTDB_TEST_INSERT_STAGE requires VECTOR=false");
+      return false;
+    }
+    if (config.isIS_DOUBLE_WRITE() || config.isIS_DELETE_DATA() || config.isCREATE_SCHEMA()) {
+      LOGGER.error(
+          "IOTDB_TEST_INSERT_STAGE requires IS_DOUBLE_WRITE, IS_DELETE_DATA and CREATE_SCHEMA to be false");
+      return false;
+    }
+    return true;
+  }
+
   private boolean checkDeviceNumPerWrite() {
     final int dnw = config.getDEVICE_NUM_PER_WRITE();
     if (dnw <= 0) {
@@ -968,7 +1004,8 @@ public class ConfigDescriptor {
     }
     if (dbType == DBType.IoTDB
         && config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE
-        && config.getDbConfig().getDB_SWITCH().getInsertMode() != INSERT_USE_SESSION_RECORDS) {
+        && config.getDbConfig().getDB_SWITCH().getInsertMode() != INSERT_USE_SESSION_RECORDS
+        && !config.isTreeMultiDeviceTestInsert()) {
       LOGGER.error("The combination of DEVICE_NUM_PER_WRITE and insert-mode is not supported");
       return false;
     }
