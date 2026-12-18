@@ -23,6 +23,8 @@ import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 public class VariantValueUtilsTest {
 
@@ -69,6 +71,16 @@ public class VariantValueUtilsTest {
   public void firstDeviceUsesInt32AndSecondDeviceUsesString() {
     assertEquals(SensorType.INT32, VariantValueUtils.getValueType(0));
     assertEquals(SensorType.STRING, VariantValueUtils.getValueType(1));
+  }
+
+  @Test
+  public void identifiesNumericTypesAllowedForVariantValueQueries() {
+    assertTrue(VariantValueUtils.isNumericType(SensorType.INT32));
+    assertTrue(VariantValueUtils.isNumericType(SensorType.INT64));
+    assertTrue(VariantValueUtils.isNumericType(SensorType.FLOAT));
+    assertTrue(VariantValueUtils.isNumericType(SensorType.DOUBLE));
+    assertFalse(VariantValueUtils.isNumericType(SensorType.STRING));
+    assertFalse(VariantValueUtils.isNumericType(SensorType.BOOLEAN));
   }
 
   @Test

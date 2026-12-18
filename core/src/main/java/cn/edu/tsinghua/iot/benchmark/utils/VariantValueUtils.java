@@ -41,6 +41,14 @@ public final class VariantValueUtils {
     return VALUE_TYPES[typeIndex];
   }
 
+  /** Returns whether a concrete VARIANT value type supports numeric query operations. */
+  public static boolean isNumericType(SensorType valueType) {
+    return valueType == SensorType.INT32
+        || valueType == SensorType.INT64
+        || valueType == SensorType.FLOAT
+        || valueType == SensorType.DOUBLE;
+  }
+
   /** Converts a generated numeric value to the concrete type assigned to a VARIANT cell. */
   public static Object fromNumber(double value, SensorType valueType, double booleanThreshold) {
     switch (valueType) {
