@@ -200,6 +200,16 @@ public class MetaUtil {
     return config.getSENSOR_NAME_PREFIX() + sensorId;
   }
 
+  /** Extracts the numeric device ID from a generated device name. */
+  public static int getDeviceIdFromName(String deviceName) {
+    return Integer.parseInt(deviceName.substring(config.getDEVICE_NAME_PREFIX().length()));
+  }
+
+  /** Extracts the numeric sensor ID from a generated sensor name. */
+  public static int getSensorIdFromName(String sensorName) {
+    return Integer.parseInt(sensorName.substring(config.getSENSOR_NAME_PREFIX().length()));
+  }
+
   public static List<List<String>> getClientFiles() {
     return CLIENT_FILES;
   }

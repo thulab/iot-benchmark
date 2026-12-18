@@ -23,10 +23,12 @@ import cn.edu.tsinghua.iot.benchmark.conf.Constants;
 import cn.edu.tsinghua.iot.benchmark.distribution.PoissonDistribution;
 import cn.edu.tsinghua.iot.benchmark.distribution.ProbTool;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.exception.WorkloadException;
 import cn.edu.tsinghua.iot.benchmark.function.Function;
 import cn.edu.tsinghua.iot.benchmark.function.FunctionParam;
 import cn.edu.tsinghua.iot.benchmark.utils.TimeUtils;
+import cn.edu.tsinghua.iot.benchmark.utils.VariantValueUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -76,10 +78,10 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
             Math.floorMod(stepOffset * (deviceIndex + 1), (long) config.getWORKLOAD_BUFFER_SIZE());
     if (colIndex == -1) {
       for (int i = 0; i < config.getSENSOR_NUMBER(); i++) {
-        values.add(workloadValues[i][index]);
+        values.add(getWorkloadValue(i, index, deviceIndex));
       }
     } else {
-      values.add(workloadValues[colIndex][index]);
+      values.add(getWorkloadValue(colIndex, index, deviceIndex));
     }
     // Sparse matrix write: each cell is null with probability NULL_RATIO, independently. The
     // values list is a fresh copy, so setting null here never mutates the shared static
@@ -219,11 +221,7 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
             case TEXT:
             case STRING:
             case BLOB:
-              StringBuffer builder = new StringBuffer(config.getSTRING_LENGTH());
-              for (int k = 0; k < config.getSTRING_LENGTH(); k++) {
-                builder.append(CHAR_TABLE.charAt(dataRandom.nextInt(CHAR_TABLE.length())));
-              }
-              value = builder.toString();
+              value = generateStringValue();
               break;
             case OBJECT:
               byte[] object = new byte[config.getOBJECT_LENGTH()];
@@ -232,6 +230,11 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
               break;
             case DATE:
               value = LocalDate.ofEpochDay(number.shortValue());
+              break;
+            case VARIANT:
+              // Store a numeric source value. The concrete VARIANT type is selected per device
+              // and sensor when each row is generated.
+              value = number.doubleValue();
               break;
             default:
               throw new UnsupportedOperationException(
@@ -249,5 +252,34 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
     }
     LOGGER.info("Finish Generating WorkLoad");
     return workloadValues;
+  }
+
+  private static Object getWorkloadValue(int sensorIndex, int bufferIndex, int deviceId) {
+    Object value = workloadValues[sensorIndex][bufferIndex];
+    if (config.getSENSORS().get(sensorIndex).getSensorType() != SensorType.VARIANT) {
+      return value;
+    }
+    return getVariantValue(((Number) value).doubleValue(), deviceId, sensorIndex);
+  }
+
+  private static Object getVariantValue(double value, long deviceId, int sensorIndex) {
+    SensorType valueType =
+        VariantValueUtils.getValueType(
+            deviceId, sensorIndex, config.getVARIANT_VALUE_TYPE_PROPORTION());
+    double booleanThreshold = 0;
+    if (valueType == SensorType.BOOLEAN) {
+      FunctionParam param =
+          config.getSENSOR_FUNCTION().get(config.getSENSORS().get(sensorIndex).getName());
+      booleanThreshold = (param.getMax() + param.getMin()) / 2;
+    }
+    return VariantValueUtils.fromNumber(value, valueType, booleanThreshold);
+  }
+
+  private static String generateStringValue() {
+    StringBuilder builder = new StringBuilder(config.getSTRING_LENGTH());
+    for (int i = 0; i < config.getSTRING_LENGTH(); i++) {
+      builder.append(CHAR_TABLE.charAt(dataRandom.nextInt(CHAR_TABLE.length())));
+    }
+    return builder.toString();
   }
 }

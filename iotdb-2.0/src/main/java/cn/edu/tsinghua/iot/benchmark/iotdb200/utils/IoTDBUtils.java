@@ -65,6 +65,9 @@ public class IoTDBUtils {
         case DATE:
           dataTypes.add(TSDataType.DATE);
           break;
+        case VARIANT:
+          dataTypes.add(Enum.valueOf(TSDataType.class, sensor.getSensorType().name));
+          break;
       }
     }
     return dataTypes;

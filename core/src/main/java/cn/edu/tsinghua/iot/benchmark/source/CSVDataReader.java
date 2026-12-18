@@ -23,9 +23,11 @@ import cn.edu.tsinghua.iot.benchmark.entity.Batch.Batch;
 import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.schema.MetaDataSchema;
 import cn.edu.tsinghua.iot.benchmark.schema.MetaUtil;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
+import cn.edu.tsinghua.iot.benchmark.utils.VariantValueUtils;
 import com.opencsv.CSVReaderBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,6 +61,7 @@ public class CSVDataReader extends DataReader {
     }
     String[] url = currentFileName.split(separator);
     String deviceName = url[url.length - 2];
+    int deviceId = MetaUtil.getDeviceIdFromName(deviceName);
     DeviceSchema deviceSchema = null;
     List<Sensor> sensors = null;
     List<Record> records = new ArrayList<>();
@@ -120,6 +123,14 @@ public class CSVDataReader extends DataReader {
               break;
             case DATE:
               recordValues.add(LocalDate.parse(values[i]));
+              break;
+            case VARIANT:
+              SensorType valueType =
+                  VariantValueUtils.getValueType(
+                      deviceId,
+                      MetaUtil.getSensorIdFromName(sensors.get(i - 1).getName()),
+                      config.getVARIANT_VALUE_TYPE_PROPORTION());
+              recordValues.add(VariantValueUtils.parse(values[i], valueType));
               break;
             default:
               LOGGER.error("Error Type");

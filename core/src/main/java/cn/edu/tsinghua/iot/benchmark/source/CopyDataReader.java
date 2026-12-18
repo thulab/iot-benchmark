@@ -23,9 +23,11 @@ import cn.edu.tsinghua.iot.benchmark.entity.Batch.Batch;
 import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.schema.MetaDataSchema;
 import cn.edu.tsinghua.iot.benchmark.schema.MetaUtil;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
+import cn.edu.tsinghua.iot.benchmark.utils.VariantValueUtils;
 import com.opencsv.CSVReaderBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +49,7 @@ public class CopyDataReader extends DataReader {
   private DeviceSchema deviceSchema = null;
   private List<Sensor> sensors = null;
   private List<Record> records = new ArrayList<>();
+  private int deviceId;
 
   public CopyDataReader(List<String> files) {
     // 在初始化的时候全部把数据全部读出来存储到workloads上，不用每次都去读取一遍数据
@@ -58,6 +61,7 @@ public class CopyDataReader extends DataReader {
     }
     String[] url = currentFileName.split(separator);
     String deviceName = url[url.length - 2];
+    deviceId = MetaUtil.getDeviceIdFromName(deviceName);
 
     long begin = 0;
     long curtimestamp = 0;
@@ -119,6 +123,14 @@ public class CopyDataReader extends DataReader {
               break;
             case TEXT:
               recordValues.add(values[i]);
+              break;
+            case VARIANT:
+              SensorType valueType =
+                  VariantValueUtils.getValueType(
+                      deviceId,
+                      MetaUtil.getSensorIdFromName(sensors.get(i - 1).getName()),
+                      config.getVARIANT_VALUE_TYPE_PROPORTION());
+              recordValues.add(VariantValueUtils.parse(values[i], valueType));
               break;
             default:
               LOGGER.error("Error Type");
@@ -184,6 +196,15 @@ public class CopyDataReader extends DataReader {
                 break;
               case DOUBLE:
                 anomalyValues.add((Double) recordValues.get(i) * times);
+                break;
+              case VARIANT:
+                SensorType valueType =
+                    VariantValueUtils.getValueType(
+                        deviceId,
+                        MetaUtil.getSensorIdFromName(sensors.get(i).getName()),
+                        config.getVARIANT_VALUE_TYPE_PROPORTION());
+                anomalyValues.add(
+                    VariantValueUtils.multiply(recordValues.get(i), valueType, times));
                 break;
               default:
                 LOGGER.error("Error Type");

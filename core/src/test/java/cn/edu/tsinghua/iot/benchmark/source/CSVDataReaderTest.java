@@ -74,6 +74,7 @@ public class CSVDataReaderTest extends BenchmarkTestBase {
   private static final String DEVICE = "d_8000001";
 
   private static final String HEADER = "Sensor,c_bool,c_int,c_long,c_float,c_double,c_text";
+  private static final String VARIANT_DEVICE = "d_8000008";
 
   @Rule public TemporaryFolder folder = new TemporaryFolder();
 
@@ -244,6 +245,31 @@ public class CSVDataReaderTest extends BenchmarkTestBase {
       assertEquals(123456789L, values.get(3));
     } finally {
       nameDataSchema.remove(device);
+    }
+  }
+
+  @Test
+  public void variantValuesKeepTheDeviceAssignedType() throws IOException {
+    config.setBATCH_SIZE_PER_WRITE(100);
+    List<Sensor> sensors =
+        Arrays.asList(
+            new Sensor("s_0", SensorType.VARIANT), new Sensor("s_1", SensorType.VARIANT));
+    nameDataSchema.put(
+        VARIANT_DEVICE,
+        new DeviceSchema(VARIANT_DEVICE, sensors, MetaUtil.getTags(VARIANT_DEVICE)));
+    try {
+      String csv =
+          writeRawDeviceCsv(
+              VARIANT_DEVICE, "Sensor,s_0,s_1\n1000,1.25,3.75\n2000,2.5,4.5\n");
+      DataReader reader = new CSVDataReader(Collections.singletonList(csv));
+      List<Record> records = reader.nextBatch().getRecords();
+
+      assertEquals(Double.class, records.get(0).getRecordDataValue().get(0).getClass());
+      assertEquals(Double.class, records.get(0).getRecordDataValue().get(1).getClass());
+      assertEquals(Double.class, records.get(1).getRecordDataValue().get(0).getClass());
+      assertEquals(Double.class, records.get(1).getRecordDataValue().get(1).getClass());
+    } finally {
+      nameDataSchema.remove(VARIANT_DEVICE);
     }
   }
 
