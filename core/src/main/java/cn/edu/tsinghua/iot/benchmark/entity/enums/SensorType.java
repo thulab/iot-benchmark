@@ -30,7 +30,8 @@ public enum SensorType {
   BLOB("BLOB"),
   TIMESTAMP("TIMESTAMP"),
   DATE("DATE"),
-  OBJECT("OBJECT");
+  OBJECT("OBJECT"),
+  VARIANT("VARIANT");
 
   public String name;
 

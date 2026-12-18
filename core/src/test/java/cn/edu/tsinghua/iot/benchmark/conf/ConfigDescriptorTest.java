@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iot.benchmark.conf;
 
 import cn.edu.tsinghua.iot.benchmark.BenchmarkTestBase;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
 import cn.edu.tsinghua.iot.benchmark.mode.enums.BenchmarkMode;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBSwitch;
 import org.junit.After;
@@ -51,6 +52,8 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
   private DBSwitch originalDbSwitch;
   private DBSwitch originalAnotherDbSwitch;
   private String originalOperationProportion;
+  private String originalDataTypeProportion;
+  private SQLDialect originalDialect;
 
   @Before
   public void before() {
@@ -65,6 +68,8 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
     originalDbSwitch = config.getDbConfig().getDB_SWITCH();
     originalAnotherDbSwitch = config.getANOTHER_DBConfig().getDB_SWITCH();
     originalOperationProportion = config.getOPERATION_PROPORTION();
+    originalDataTypeProportion = config.getINSERT_DATATYPE_PROPORTION();
+    originalDialect = config.getIoTDB_DIALECT_MODE();
   }
 
   @After
@@ -81,6 +86,43 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
     config.getDbConfig().setDB_SWITCH(originalDbSwitch);
     config.getANOTHER_DBConfig().setDB_SWITCH(originalAnotherDbSwitch);
     config.setOPERATION_PROPORTION(originalOperationProportion);
+    config.setINSERT_DATATYPE_PROPORTION(originalDataTypeProportion);
+    config.setIoTDB_DIALECT_MODE(originalDialect);
+  }
+
+  @Test
+  public void testLegacyDataTypeProportionsDisableVariantByDefault() {
+    config.setINSERT_DATATYPE_PROPORTION("1:1:1:1:1:1");
+    String[] sixTypes = config.getSensorTypeProportions();
+    assertEquals(config.getTypeNumber(), sixTypes.length);
+    assertEquals("0", sixTypes[config.getTypeNumber() - 1]);
+
+    config.setINSERT_DATATYPE_PROPORTION("1:1:1:1:1:1:0:0:0:0:3");
+    String[] elevenTypes = config.getSensorTypeProportions();
+    assertEquals(config.getTypeNumber(), elevenTypes.length);
+    assertEquals("3", elevenTypes[config.getTypeNumber() - 2]);
+    assertEquals("0", elevenTypes[config.getTypeNumber() - 1]);
+
+    assertEquals(
+        "1:1:1:1:1:1:0:0:0:0:0:0", new Config().getINSERT_DATATYPE_PROPORTION());
+  }
+
+  @Test
+  public void testVariantRequiresIotdb200TableModel() {
+    config.setINSERT_DATATYPE_PROPORTION("1:1:1:1:1:1:0:0:0:0:0:1");
+    config.getDbConfig().setDB_SWITCH(DBSwitch.DB_IOT_200_SESSION_BY_TABLET);
+    config.setIoTDB_DIALECT_MODE(SQLDialect.TABLE);
+    assertTrue(ConfigDescriptor.getInstance().checkInsertDataTypeProportion());
+
+    config.setIoTDB_DIALECT_MODE(SQLDialect.TREE);
+    assertFalse(ConfigDescriptor.getInstance().checkInsertDataTypeProportion());
+
+    config.setIoTDB_DIALECT_MODE(SQLDialect.TABLE);
+    config.getDbConfig().setDB_SWITCH(DBSwitch.DB_IOT_130_SESSION_BY_TABLET);
+    assertFalse(ConfigDescriptor.getInstance().checkInsertDataTypeProportion());
+
+    config.getDbConfig().setDB_SWITCH(DBSwitch.DB_INFLUX);
+    assertFalse(ConfigDescriptor.getInstance().checkInsertDataTypeProportion());
   }
 
   /**

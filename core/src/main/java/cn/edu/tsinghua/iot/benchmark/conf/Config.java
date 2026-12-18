@@ -44,7 +44,7 @@ public class Config {
   private static final Logger LOGGER = LoggerFactory.getLogger(Config.class);
 
   /** The total number of data types supported by the benchmark */
-  private final int typeNumber = 11;
+  private final int typeNumber = SensorType.values().length;
 
   // 初始化
   // 初始化：清理数据
@@ -152,11 +152,8 @@ public class Config {
   /** The length of double */
   private int DOUBLE_LENGTH = 2;
 
-  /**
-   * 插入数据的比例 Data Type, D1:D2:D3:D4:D5:D6:D7:D8:D9:D9:D10 D1: BOOLEAN D2: INT32 D3: INT64 D4: FLOAT
-   * D5: DOUBLE D6:TEXT D7: STRING D8: BLOB D9: TIMESTAMP D10: DATE D11: OBJECT
-   */
-  private String INSERT_DATATYPE_PROPORTION = "1:1:1:1:1:1:0:0:0:0:0";
+  /** Insert proportions follow SensorType order, with VARIANT as the final slot. */
+  private String INSERT_DATATYPE_PROPORTION = "1:1:1:1:1:1:0:0:0:0:0:0";
 
   /** The compress of data */
   private String COMPRESSOR = "LZ4";
@@ -690,14 +687,14 @@ public class Config {
     }
   }
 
-  /** Generate Probabilities according to proportion(e.g. 1:1:1:1:1:1:0:0:0:0:0) */
+  /** Generate probabilities according to proportions, including the final VARIANT slot. */
   private double[] generateProbabilities(int typeNumber) {
     // Probabilities for Types
     double[] probabilities = new double[typeNumber + 1];
     // Origin proportion array
     double[] proportions = new double[typeNumber];
 
-    String[] split = INSERT_DATATYPE_PROPORTION.split(":");
+    String[] split = getSensorTypeProportions();
     if (split.length != typeNumber) {
       LOGGER.error("INSERT_DATATYPE_PROPORTION error, please check this parameter.");
       return new double[0];
@@ -721,6 +718,23 @@ public class Config {
 
   public int getTypeNumber() {
     return typeNumber;
+  }
+
+  /**
+   * Returns data type proportions in the current SensorType order.
+   *
+   * <p>Six-value configurations predate the extended data types. Eleven-value configurations
+   * predate VARIANT. Both remain valid and imply zero proportions for the added types.
+   */
+  public String[] getSensorTypeProportions() {
+    String[] proportions = INSERT_DATATYPE_PROPORTION.split(":", -1);
+    if (proportions.length == 6 || proportions.length == typeNumber - 1) {
+      String[] normalized = new String[typeNumber];
+      Arrays.fill(normalized, "0");
+      System.arraycopy(proportions, 0, normalized, 0, proportions.length);
+      return normalized;
+    }
+    return proportions;
   }
 
   public String getREST_AUTHORIZATION() {

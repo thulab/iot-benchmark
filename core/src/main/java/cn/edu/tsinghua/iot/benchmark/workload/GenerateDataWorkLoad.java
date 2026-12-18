@@ -219,11 +219,7 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
             case TEXT:
             case STRING:
             case BLOB:
-              StringBuffer builder = new StringBuffer(config.getSTRING_LENGTH());
-              for (int k = 0; k < config.getSTRING_LENGTH(); k++) {
-                builder.append(CHAR_TABLE.charAt(dataRandom.nextInt(CHAR_TABLE.length())));
-              }
-              value = builder.toString();
+              value = generateStringValue();
               break;
             case OBJECT:
               byte[] object = new byte[config.getOBJECT_LENGTH()];
@@ -232,6 +228,29 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
               break;
             case DATE:
               value = LocalDate.ofEpochDay(number.shortValue());
+              break;
+            case VARIANT:
+              // Cycle concrete Java types so each variant sensor receives heterogeneous values.
+              switch (i % 6) {
+                case 0:
+                  value = number.floatValue() > ((param.getMax() + param.getMin()) / 2);
+                  break;
+                case 1:
+                  value = number.intValue();
+                  break;
+                case 2:
+                  value = number.longValue();
+                  break;
+                case 3:
+                  value = number.floatValue();
+                  break;
+                case 4:
+                  value = number.doubleValue();
+                  break;
+                default:
+                  value = generateStringValue();
+                  break;
+              }
               break;
             default:
               throw new UnsupportedOperationException(
@@ -249,5 +268,13 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
     }
     LOGGER.info("Finish Generating WorkLoad");
     return workloadValues;
+  }
+
+  private static String generateStringValue() {
+    StringBuilder builder = new StringBuilder(config.getSTRING_LENGTH());
+    for (int i = 0; i < config.getSTRING_LENGTH(); i++) {
+      builder.append(CHAR_TABLE.charAt(dataRandom.nextInt(CHAR_TABLE.length())));
+    }
+    return builder.toString();
   }
 }

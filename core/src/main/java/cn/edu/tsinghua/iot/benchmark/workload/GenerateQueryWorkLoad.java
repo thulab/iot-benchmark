@@ -273,7 +273,7 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
    *
    * <p>TODO When multi-table query is supported, there is no need to.
    *
-   * @param typeAllow true: allow generating bool and text type.
+   * @param typeAllow true: allow generating BOOLEAN, text, and VARIANT sensors.
    */
   private List<DeviceSchema> getQueryDeviceSchemaList(boolean typeAllow) throws WorkloadException {
     checkQuerySchemaParams();
@@ -320,7 +320,8 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
           if (sensorType == SensorType.BOOLEAN
               || sensorType == SensorType.TEXT
               || sensorType == SensorType.STRING
-              || sensorType == SensorType.BLOB) {
+              || sensorType == SensorType.BLOB
+              || sensorType == SensorType.VARIANT) {
             continue;
           }
         }

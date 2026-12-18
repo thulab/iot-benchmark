@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iot.benchmark.conf;
 
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.mode.enums.BenchmarkMode;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBSwitch;
@@ -1069,7 +1070,33 @@ public class ConfigDescriptor {
   // Only iotdb supports STRING BLOB TIMESTAMP DATE
   protected boolean checkInsertDataTypeProportion() {
     DBType dbType = config.getDbConfig().getDB_SWITCH().getType();
-    String[] splits = config.getINSERT_DATATYPE_PROPORTION().split(":");
+    String[] splits = config.getSensorTypeProportions();
+    if (splits.length != config.getTypeNumber()) {
+      LOGGER.error(
+          "INSERT_DATATYPE_PROPORTION must contain 6, {} or {} values, but found {}.",
+          config.getTypeNumber() - 1,
+          config.getTypeNumber(),
+          splits.length);
+      return false;
+    }
+    double variantProportion;
+    try {
+      variantProportion = Double.parseDouble(splits[SensorType.VARIANT.ordinal()]);
+    } catch (NumberFormatException e) {
+      LOGGER.error("INSERT_DATATYPE_PROPORTION contains an invalid VARIANT proportion.");
+      return false;
+    }
+    if (!Double.isFinite(variantProportion) || variantProportion < 0) {
+      LOGGER.error("VARIANT proportion must be a finite non-negative number.");
+      return false;
+    }
+    if (variantProportion != 0
+        && (dbType != DBType.IoTDB
+            || config.getDbConfig().getDB_SWITCH().getVersion() != DBVersion.IOTDB_200
+            || config.getIoTDB_DIALECT_MODE() != SQLDialect.TABLE)) {
+      LOGGER.error("VARIANT is only supported by the IoTDB 2.0 table model.");
+      return false;
+    }
     if (dbType != DBType.IoTDB && dbType != DBType.DoubleIoTDB && dbType != DBType.DolphinDB) {
       // When not iotdb/dolphindb, the last four digits of the data ratio must be 0
       for (int i = config.getTypeNumber() - 4; i < splits.length; i++) {
@@ -1080,7 +1107,7 @@ public class ConfigDescriptor {
       }
     }
     LOGGER.info(
-        "Init SensorTypes: BOOLEAN:INT32:INT64:FLOAT:DOUBLE:TEXT:STRING:BLOB:TIMESTAMP:DATE:OBJECT= {}",
+        "Init SensorTypes: BOOLEAN:INT32:INT64:FLOAT:DOUBLE:TEXT:STRING:BLOB:TIMESTAMP:DATE:OBJECT:VARIANT= {}",
         config.getINSERT_DATATYPE_PROPORTION());
     return true;
   }

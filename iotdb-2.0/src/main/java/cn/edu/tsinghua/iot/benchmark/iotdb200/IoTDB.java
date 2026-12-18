@@ -693,6 +693,8 @@ public class IoTDB implements IDatabase {
         return config.getENCODING_DATE();
       case OBJECT:
         return "PLAIN";
+      case VARIANT:
+        return "PLAIN";
       default:
         LOGGER.error("Unsupported data sensorType {}.", dataSensorType);
         return null;

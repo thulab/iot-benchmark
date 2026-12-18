@@ -200,6 +200,9 @@ public class SessionStrategy extends DMLStrategy {
             case DATE:
               tablet.addValue(recordIndex, recordValueIndex, (LocalDate) value);
               break;
+            case VARIANT:
+              tablet.addValue(recordIndex, recordValueIndex, value);
+              break;
             default:
               LOGGER.error("Unsupported Type: {}", sensors.get(sensorIndex).getSensorType());
           }
