@@ -65,6 +65,7 @@ public class CopyDataReaderTest extends BenchmarkTestBase {
   private static final Config config = ConfigDescriptor.getInstance().getConfig();
 
   private static final String DEVICE = "d_8000003";
+  private static final String VARIANT_DEVICE = "d_8000008";
   private static final String HEADER = "Sensor,c_bool,c_int,c_long,c_float,c_double,c_text";
 
   @Rule public TemporaryFolder folder = new TemporaryFolder();
@@ -108,11 +109,18 @@ public class CopyDataReaderTest extends BenchmarkTestBase {
             new Sensor("c_double", SensorType.DOUBLE),
             new Sensor("c_text", SensorType.TEXT));
     nameDataSchema.put(DEVICE, new DeviceSchema(DEVICE, sensors, MetaUtil.getTags(DEVICE)));
+    nameDataSchema.put(
+        VARIANT_DEVICE,
+        new DeviceSchema(
+            VARIANT_DEVICE,
+            Collections.singletonList(new Sensor("s_0", SensorType.VARIANT)),
+            MetaUtil.getTags(VARIANT_DEVICE)));
   }
 
   @After
   public void tearDown() {
     nameDataSchema.remove(DEVICE);
+    nameDataSchema.remove(VARIANT_DEVICE);
     config.setBATCH_SIZE_PER_WRITE(origBatchSize);
     config.setIS_COPY_MODE(origCopyMode);
     config.setIS_ADD_ANOMALY(origAnomaly);
@@ -130,6 +138,21 @@ public class CopyDataReaderTest extends BenchmarkTestBase {
             new OutputStreamWriter(new FileOutputStream(csv), StandardCharsets.UTF_8))) {
       writer.write(HEADER);
       writer.write("\n");
+      for (String row : rows) {
+        writer.write(row);
+        writer.write("\n");
+      }
+    }
+    return csv.getAbsolutePath();
+  }
+
+  private String writeVariantDeviceCsv(String device, String... rows) throws IOException {
+    File deviceDir = folder.newFolder(device);
+    File csv = new File(deviceDir, device + ".csv");
+    try (BufferedWriter writer =
+        new BufferedWriter(
+            new OutputStreamWriter(new FileOutputStream(csv), StandardCharsets.UTF_8))) {
+      writer.write("Sensor,s_0\n");
       for (String row : rows) {
         writer.write(row);
         writer.write("\n");
@@ -219,5 +242,17 @@ public class CopyDataReaderTest extends BenchmarkTestBase {
     assertEquals(Float.valueOf(14.0f), second.get(3));
     assertEquals(Double.valueOf(16.0d), second.get(4));
     assertEquals("y", second.get(5));
+  }
+
+  @Test
+  public void readsVariantValuesUsingTheTypeAssignedToItsDevice() throws IOException {
+    config.setLOOP(1);
+    String csv = writeVariantDeviceCsv(VARIANT_DEVICE, "1000,1.25", "3000,2.5");
+
+    CopyDataReader reader = new CopyDataReader(Collections.singletonList(csv));
+    List<Record> records = reader.nextBatch().getRecords();
+
+    assertEquals(Double.class, records.get(0).getRecordDataValue().get(0).getClass());
+    assertEquals(Double.class, records.get(1).getRecordDataValue().get(0).getClass());
   }
 }
