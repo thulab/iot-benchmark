@@ -125,7 +125,11 @@ public class CopyDataReader extends DataReader {
               recordValues.add(values[i]);
               break;
             case VARIANT:
-              SensorType valueType = VariantValueUtils.getValueType(deviceId);
+              SensorType valueType =
+                  VariantValueUtils.getValueType(
+                      deviceId,
+                      MetaUtil.getSensorIdFromName(sensors.get(i - 1).getName()),
+                      config.getVARIANT_VALUE_TYPE_PROPORTION());
               recordValues.add(VariantValueUtils.parse(values[i], valueType));
               break;
             default:
@@ -194,7 +198,11 @@ public class CopyDataReader extends DataReader {
                 anomalyValues.add((Double) recordValues.get(i) * times);
                 break;
               case VARIANT:
-                SensorType valueType = VariantValueUtils.getValueType(deviceId);
+                SensorType valueType =
+                    VariantValueUtils.getValueType(
+                        deviceId,
+                        MetaUtil.getSensorIdFromName(sensors.get(i).getName()),
+                        config.getVARIANT_VALUE_TYPE_PROPORTION());
                 anomalyValues.add(
                     VariantValueUtils.multiply(recordValues.get(i), valueType, times));
                 break;

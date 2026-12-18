@@ -53,6 +53,7 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
   private DBSwitch originalAnotherDbSwitch;
   private String originalOperationProportion;
   private String originalDataTypeProportion;
+  private String originalVariantValueTypeProportion;
   private SQLDialect originalDialect;
 
   @Before
@@ -69,6 +70,7 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
     originalAnotherDbSwitch = config.getANOTHER_DBConfig().getDB_SWITCH();
     originalOperationProportion = config.getOPERATION_PROPORTION();
     originalDataTypeProportion = config.getINSERT_DATATYPE_PROPORTION();
+    originalVariantValueTypeProportion = config.getVARIANT_VALUE_TYPE_PROPORTION();
     originalDialect = config.getIoTDB_DIALECT_MODE();
   }
 
@@ -87,6 +89,7 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
     config.getANOTHER_DBConfig().setDB_SWITCH(originalAnotherDbSwitch);
     config.setOPERATION_PROPORTION(originalOperationProportion);
     config.setINSERT_DATATYPE_PROPORTION(originalDataTypeProportion);
+    config.setVARIANT_VALUE_TYPE_PROPORTION(originalVariantValueTypeProportion);
     config.setIoTDB_DIALECT_MODE(originalDialect);
   }
 
@@ -105,6 +108,23 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
 
     assertEquals(
         "1:1:1:1:1:1:0:0:0:0:0:0", new Config().getINSERT_DATATYPE_PROPORTION());
+    assertEquals(
+        "1:1:1:1:1:0:1:0:0:0:0:0", new Config().getVARIANT_VALUE_TYPE_PROPORTION());
+  }
+
+  @Test
+  public void testVariantValueTypeProportionsFollowSensorTypeOrder() {
+    config.setINSERT_DATATYPE_PROPORTION("1:1:1:1:1:1:0:0:0:0:0:1");
+    config.setVARIANT_VALUE_TYPE_PROPORTION("1:1:1:1:1:0:1:0:0:0:0:0");
+    config.getDbConfig().setDB_SWITCH(DBSwitch.DB_IOT_200_SESSION_BY_TABLET);
+    config.setIoTDB_DIALECT_MODE(SQLDialect.TABLE);
+    assertTrue(ConfigDescriptor.getInstance().checkInsertDataTypeProportion());
+
+    config.setVARIANT_VALUE_TYPE_PROPORTION("1:1:1:1:1:1:0:0:0:0:0:0");
+    assertFalse(ConfigDescriptor.getInstance().checkInsertDataTypeProportion());
+
+    config.setVARIANT_VALUE_TYPE_PROPORTION("0:0:0:0:0:0:0:0:0:0:0:0");
+    assertFalse(ConfigDescriptor.getInstance().checkInsertDataTypeProportion());
   }
 
   @Test

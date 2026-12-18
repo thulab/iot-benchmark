@@ -125,7 +125,11 @@ public class CSVDataReader extends DataReader {
               recordValues.add(LocalDate.parse(values[i]));
               break;
             case VARIANT:
-              SensorType valueType = VariantValueUtils.getValueType(deviceId);
+              SensorType valueType =
+                  VariantValueUtils.getValueType(
+                      deviceId,
+                      MetaUtil.getSensorIdFromName(sensors.get(i - 1).getName()),
+                      config.getVARIANT_VALUE_TYPE_PROPORTION());
               recordValues.add(VariantValueUtils.parse(values[i], valueType));
               break;
             default:

@@ -232,8 +232,8 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
               value = LocalDate.ofEpochDay(number.shortValue());
               break;
             case VARIANT:
-              // Store a numeric source value. The concrete variant type is selected per device
-              // when each row is generated.
+              // Store a numeric source value. The concrete VARIANT type is selected per device
+              // and sensor when each row is generated.
               value = number.doubleValue();
               break;
             default:
@@ -263,7 +263,9 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
   }
 
   private static Object getVariantValue(double value, long deviceId, int sensorIndex) {
-    SensorType valueType = VariantValueUtils.getValueType(deviceId);
+    SensorType valueType =
+        VariantValueUtils.getValueType(
+            deviceId, sensorIndex, config.getVARIANT_VALUE_TYPE_PROPORTION());
     double booleanThreshold = 0;
     if (valueType == SensorType.BOOLEAN) {
       FunctionParam param =

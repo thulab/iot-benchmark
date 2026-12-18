@@ -28,6 +28,8 @@ import static org.junit.Assert.assertTrue;
 
 public class VariantValueUtilsTest {
 
+  private static final String DEFAULT_PROPORTIONS = "1:1:1:1:1:0:1:0:0:0:0:0";
+
   @Test
   public void valueTypeIsStableForDeviceAndVariesAcrossDevices() {
     SensorType[] expectedTypes = {
@@ -49,8 +51,8 @@ public class VariantValueUtilsTest {
 
     for (int deviceId = 0; deviceId < expectedTypes.length; deviceId++) {
       SensorType expectedType = expectedTypes[deviceId];
-      assertEquals(expectedType, VariantValueUtils.getValueType(deviceId));
-      assertEquals(expectedType, VariantValueUtils.getValueType(deviceId));
+      assertEquals(expectedType, VariantValueUtils.getValueType(deviceId, DEFAULT_PROPORTIONS));
+      assertEquals(expectedType, VariantValueUtils.getValueType(deviceId, DEFAULT_PROPORTIONS));
       assertEquals(
           expectedClasses[deviceId],
           VariantValueUtils.fromNumber(12.5, expectedType, 0).getClass());
@@ -61,16 +63,67 @@ public class VariantValueUtilsTest {
   }
 
   @Test
-  public void allVariantColumnsOnOneDeviceUseTheSameType() {
-    SensorType deviceType = VariantValueUtils.getValueType(3);
+  public void sameVariantCellUsesAStableTypeForADevice() {
+    SensorType deviceType = VariantValueUtils.getValueType(3, DEFAULT_PROPORTIONS);
     assertEquals(SensorType.FLOAT, deviceType);
-    assertEquals(deviceType, VariantValueUtils.getValueType(3));
+    assertEquals(deviceType, VariantValueUtils.getValueType(3, DEFAULT_PROPORTIONS));
   }
 
   @Test
   public void firstDeviceUsesInt32AndSecondDeviceUsesString() {
-    assertEquals(SensorType.INT32, VariantValueUtils.getValueType(0));
-    assertEquals(SensorType.STRING, VariantValueUtils.getValueType(1));
+    assertEquals(SensorType.INT32, VariantValueUtils.getValueType(0, DEFAULT_PROPORTIONS));
+    assertEquals(SensorType.STRING, VariantValueUtils.getValueType(1, DEFAULT_PROPORTIONS));
+  }
+
+  @Test
+  public void assignsConcreteTypesUsingConfiguredWeightsInSensorTypeOrder() {
+    String proportions = "0:2:1:0:0:0:0:0:0:0:0:0";
+
+    assertEquals(SensorType.INT32, VariantValueUtils.getValueType(0, 0, proportions));
+    assertEquals(SensorType.INT32, VariantValueUtils.getValueType(1, 0, proportions));
+    assertEquals(SensorType.INT64, VariantValueUtils.getValueType(2, 0, proportions));
+    assertEquals(SensorType.INT32, VariantValueUtils.getValueType(3, 0, proportions));
+    assertEquals(SensorType.INT32, VariantValueUtils.getValueType(0, 1, proportions));
+    assertEquals(SensorType.INT64, VariantValueUtils.getValueType(1, 1, proportions));
+    assertEquals(SensorType.INT32, VariantValueUtils.getValueType(2, 1, proportions));
+  }
+
+  @Test
+  public void assignsAllDevicesStringWhenOnlyStringHasWeight() {
+    String proportions = "0:0:0:0:0:0:1:0:0:0:0:0";
+
+    assertEquals(SensorType.STRING, VariantValueUtils.getValueType(0, 0, proportions));
+    assertEquals(SensorType.STRING, VariantValueUtils.getValueType(18, 5, proportions));
+  }
+
+  @Test
+  public void differentVariantSensorsOnOneDeviceCanUseDifferentTypes() {
+    assertEquals(SensorType.INT32, VariantValueUtils.getValueType(0, 0, DEFAULT_PROPORTIONS));
+    assertEquals(SensorType.STRING, VariantValueUtils.getValueType(0, 1, DEFAULT_PROPORTIONS));
+    assertEquals(SensorType.INT64, VariantValueUtils.getValueType(0, 2, DEFAULT_PROPORTIONS));
+    assertEquals(SensorType.INT32, VariantValueUtils.getValueType(0, 6, DEFAULT_PROPORTIONS));
+  }
+
+  @Test
+  public void eachVariantSensorUsesTheConfiguredDistributionAcrossDevices() {
+    String proportions = "1:2:1:0:0:0:0:0:0:0:0:0";
+    SensorType[] types = {SensorType.BOOLEAN, SensorType.INT32, SensorType.INT64};
+    int[] expectedCounts = {1, 2, 1};
+
+    for (int sensorId = 0; sensorId < 4; sensorId++) {
+      int[] actualCounts = new int[types.length];
+      for (int deviceId = 0; deviceId < 4; deviceId++) {
+        SensorType valueType = VariantValueUtils.getValueType(deviceId, sensorId, proportions);
+        for (int typeIndex = 0; typeIndex < types.length; typeIndex++) {
+          if (valueType == types[typeIndex]) {
+            actualCounts[typeIndex]++;
+          }
+        }
+      }
+      assertEquals(expectedCounts[0], actualCounts[0]);
+      assertEquals(expectedCounts[1], actualCounts[1]);
+      assertEquals(expectedCounts[2], actualCounts[2]);
+    }
   }
 
   @Test

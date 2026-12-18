@@ -140,10 +140,8 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
         getQueryDeviceSchema(true, config.isENABLE_FIXED_QUERY());
     DeviceSchema firstDeviceSchema = firstQueryDeviceSchema.get(0);
     List<Sensor> querySensors = firstDeviceSchema.getSensors();
-    SensorType variantType =
-        containsVariantSensor(querySensors)
-            ? VariantValueUtils.getValueType(firstDeviceSchema.getDeviceId())
-            : null;
+    List<SensorType> variantTypeSignature =
+        getVariantTypeSignature(firstDeviceSchema.getDeviceId(), querySensors);
 
     // Set-operation operands need matching concrete types for every VARIANT column.
     List<List<DeviceSchema>> childDeviceSchemas = new ArrayList<>();
@@ -151,9 +149,9 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
     for (int i = 0; i < querySetOpNum; i++) {
       List<DeviceSchema> childQueryDevices = getQueryDeviceSchema(true, false);
       childDeviceSchemas.add(childQueryDevices);
-      if (variantType != null) {
+      if (!variantTypeSignature.isEmpty()) {
         List<DeviceSchema> compatibleDevices =
-            getDevicesWithVariantType(childQueryDevices, querySensors, variantType);
+            getDevicesWithVariantTypes(childQueryDevices, querySensors, variantTypeSignature);
         if (compatibleDevices == null) {
           variantTypesCompatible = false;
         } else {
@@ -162,7 +160,7 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
       }
     }
 
-    if (variantType != null && !variantTypesCompatible) {
+    if (!variantTypeSignature.isEmpty() && !variantTypesCompatible) {
       querySensors = replaceVariantSensors(querySensors, false);
       childDeviceSchemas.clear();
       for (int i = 0; i < querySetOpNum; i++) {
@@ -314,6 +312,12 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
     int tableId =
         MetaUtil.mappingId(deviceId, config.getDEVICE_NUMBER(), config.getIoTDB_TABLE_NUMBER());
     List<Integer> devices = tableDeviceMap.get(tableId);
+    if (containsVariantSensor(sensors)) {
+      devices = new ArrayList<>();
+      for (int tableDeviceId : getDeviceIdsInSameTable(deviceId)) {
+        devices.add(tableDeviceId - config.getFIRST_DEVICE_INDEX());
+      }
+    }
 
     int deviceQueryMaxCount =
         (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE)
@@ -321,7 +325,6 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
                 / Math.min(config.getIoTDB_TABLE_NUMBER(), config.getDEVICE_NUMBER())
             : config.getDEVICE_NUMBER();
     int queryDeviceTarget = Math.min(deviceQueryMaxCount, config.getQUERY_DEVICE_NUM());
-    int firstQueryDeviceId = -1;
     while (queryDevices.size() < Math.min(deviceQueryMaxCount, config.getQUERY_DEVICE_NUM())
         && queryDeviceIds.size() < deviceQueryMaxCount) {
       // get a device belong to [first_device_index, first_device_index + device_number)
@@ -329,9 +332,6 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
           devices.get(queryDeviceRandom.nextInt(devices.size())) + config.getFIRST_DEVICE_INDEX();
       // avoid duplicate
       if (!queryDeviceIds.contains(deviceId)) {
-        if (firstQueryDeviceId == -1) {
-          firstQueryDeviceId = deviceId;
-        }
         queryDeviceIds.add(deviceId);
       } else {
         continue;
@@ -351,14 +351,7 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
         Sensor sensor = sensors.get(sensorId);
         if (!typeAllow) {
           SensorType sensorType = sensor.getSensorType();
-          if (sensorType == SensorType.VARIANT) {
-            // The first device determines the projected sensors for the query.
-            if (deviceId != firstQueryDeviceId
-                || !VariantValueUtils.isNumericType(
-                    VariantValueUtils.getValueType(deviceId))) {
-              continue;
-            }
-          } else if (!isAllowedByStrictQuery(sensorType)) {
+          if (sensorType != SensorType.VARIANT && !isAllowedByStrictQuery(sensorType)) {
             continue;
           }
         }
@@ -374,15 +367,19 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
     // Numeric filters and aggregates apply the first device's VARIANT columns to every device.
     if (!typeAllow && !queryDevices.isEmpty()) {
       List<Sensor> firstSensors = queryDevices.get(0).getSensors();
-      if (containsVariantSensor(firstSensors)) {
-        List<DeviceSchema> compatibleDevices =
-            getDevicesWithNumericVariantType(
-                queryDevices, devices, firstSensors, queryDeviceTarget);
-        if (compatibleDevices == null) {
-          List<Sensor> replacementSensors = replaceVariantSensors(firstSensors, true);
-          queryDevices.get(0).setSensors(replacementSensors);
+      if (containsVariantSensorInAnyDevice(queryDevices)) {
+        if (!containsVariantSensor(firstSensors)) {
+          queryDevices = applySensorsToDevices(queryDevices, firstSensors);
         } else {
-          queryDevices = compatibleDevices;
+          List<DeviceSchema> compatibleDevices =
+              getDevicesWithNumericVariantTypes(
+                  queryDevices, firstSensors, queryDeviceTarget);
+          if (compatibleDevices == null) {
+            List<Sensor> replacementSensors = replaceVariantSensors(firstSensors, true);
+            queryDevices = applySensorsToDevices(queryDevices, replacementSensors);
+          } else {
+            queryDevices = compatibleDevices;
+          }
         }
       }
     }
@@ -394,85 +391,48 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
     return queryDevices;
   }
 
-  private List<DeviceSchema> getDevicesWithNumericVariantType(
-      List<DeviceSchema> selectedDevices,
-      List<Integer> tableDevices,
-      List<Sensor> querySensors,
-      int queryDeviceTarget) {
-    int firstDeviceId = selectedDevices.get(0).getDeviceId();
+  private List<DeviceSchema> getDevicesWithNumericVariantTypes(
+      List<DeviceSchema> selectedDevices, List<Sensor> querySensors, int queryDeviceTarget)
+      throws WorkloadException {
+    List<Integer> tableDevices = getDeviceIdsInSameTable(selectedDevices.get(0).getDeviceId());
     List<Integer> compatibleDeviceIds = new ArrayList<>();
-    if (tableDevices == null) {
-      return null;
-    }
     for (int deviceIndex : tableDevices) {
-      int candidateDeviceId = deviceIndex + config.getFIRST_DEVICE_INDEX();
-      if (VariantValueUtils.isNumericType(VariantValueUtils.getValueType(candidateDeviceId))) {
+      int candidateDeviceId = deviceIndex;
+      if (hasNumericVariantTypes(candidateDeviceId, querySensors)) {
         compatibleDeviceIds.add(candidateDeviceId);
       }
     }
-    if (compatibleDeviceIds.size() < queryDeviceTarget
-        || !compatibleDeviceIds.contains(firstDeviceId)) {
+    if (compatibleDeviceIds.size() < queryDeviceTarget) {
       return null;
     }
 
-    compatibleDeviceIds.remove(Integer.valueOf(firstDeviceId));
-    Map<Integer, DeviceSchema> selectedDevicesById = new HashMap<>();
-    for (DeviceSchema selectedDevice : selectedDevices) {
-      selectedDevicesById.put(selectedDevice.getDeviceId(), selectedDevice);
-    }
-    List<Sensor> variantSensors = new ArrayList<>();
-    for (Sensor sensor : querySensors) {
-      if (sensor.getSensorType() == SensorType.VARIANT) {
-        variantSensors.add(sensor);
-      }
-    }
-
     List<DeviceSchema> compatibleDevices = new ArrayList<>();
-    compatibleDevices.add(selectedDevices.get(0));
     while (compatibleDevices.size() < queryDeviceTarget) {
       int candidateIndex = queryDeviceRandom.nextInt(compatibleDeviceIds.size());
       int candidateDeviceId = compatibleDeviceIds.remove(candidateIndex);
-      DeviceSchema compatibleDevice = selectedDevicesById.get(candidateDeviceId);
-      if (compatibleDevice == null) {
-        compatibleDevice =
-            new DeviceSchema(
-                candidateDeviceId,
-                new ArrayList<>(querySensors),
-                MetaUtil.getTags(candidateDeviceId));
-      } else {
-        // Tree-model value filters use each schema's sensor list, so preserve it and add the
-        // compatible VARIANT columns.
-        List<Sensor> deviceSensors = compatibleDevice.getSensors();
-        for (Sensor variantSensor : variantSensors) {
-          if (!deviceSensors.contains(variantSensor)) {
-            deviceSensors.add(variantSensor);
-          }
-        }
-        compatibleDevice.setSensors(deviceSensors);
-      }
-      compatibleDevices.add(compatibleDevice);
+      compatibleDevices.add(
+          new DeviceSchema(
+              candidateDeviceId,
+              new ArrayList<>(querySensors),
+              MetaUtil.getTags(candidateDeviceId)));
     }
     return compatibleDevices;
   }
 
-  private List<DeviceSchema> getDevicesWithVariantType(
-      List<DeviceSchema> selectedDevices, List<Sensor> querySensors, SensorType variantType)
+  private List<DeviceSchema> getDevicesWithVariantTypes(
+      List<DeviceSchema> selectedDevices,
+      List<Sensor> querySensors,
+      List<SensorType> variantTypeSignature)
       throws WorkloadException {
     if (selectedDevices.isEmpty()) {
       return null;
     }
     DeviceSchema firstDevice = selectedDevices.get(0);
-    int tableId =
-        MetaUtil.mappingId(
-            firstDevice.getDeviceId(), config.getDEVICE_NUMBER(), config.getIoTDB_TABLE_NUMBER());
-    List<Integer> tableDevices = tableDeviceMap.get(tableId);
-    if (tableDevices == null) {
-      return null;
-    }
+    List<Integer> tableDevices = getDeviceIdsInSameTable(firstDevice.getDeviceId());
     List<Integer> compatibleDeviceIds = new ArrayList<>();
-    for (int deviceIndex : tableDevices) {
-      int candidateDeviceId = deviceIndex + config.getFIRST_DEVICE_INDEX();
-      if (VariantValueUtils.getValueType(candidateDeviceId) == variantType) {
+    for (int candidateDeviceId : tableDevices) {
+      if (getVariantTypeSignature(candidateDeviceId, querySensors)
+          .equals(variantTypeSignature)) {
         compatibleDeviceIds.add(candidateDeviceId);
       }
     }
@@ -491,6 +451,21 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
               MetaUtil.getTags(candidateDeviceId)));
     }
     return compatibleDevices;
+  }
+
+  private List<Integer> getDeviceIdsInSameTable(int deviceId) throws WorkloadException {
+    int tableId =
+        MetaUtil.mappingId(deviceId, config.getDEVICE_NUMBER(), config.getIoTDB_TABLE_NUMBER());
+    List<Integer> deviceIds = new ArrayList<>();
+    for (int deviceIndex = 0; deviceIndex < config.getDEVICE_NUMBER(); deviceIndex++) {
+      int candidateDeviceId = config.getFIRST_DEVICE_INDEX() + deviceIndex;
+      if (MetaUtil.mappingId(
+              candidateDeviceId, config.getDEVICE_NUMBER(), config.getIoTDB_TABLE_NUMBER())
+          == tableId) {
+        deviceIds.add(candidateDeviceId);
+      }
+    }
+    return deviceIds;
   }
 
   private List<Sensor> replaceVariantSensors(List<Sensor> sensors, boolean strictQueryOnly)
@@ -536,8 +511,59 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
         && sensorType != SensorType.VARIANT;
   }
 
+  private boolean containsVariantSensorInAnyDevice(List<DeviceSchema> deviceSchemas) {
+    for (DeviceSchema deviceSchema : deviceSchemas) {
+      if (deviceSchema.getSensors().stream()
+          .anyMatch(sensor -> sensor.getSensorType() == SensorType.VARIANT)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private boolean containsVariantSensor(List<Sensor> sensors) {
     return sensors.stream().anyMatch(sensor -> sensor.getSensorType() == SensorType.VARIANT);
+  }
+
+  private List<SensorType> getVariantTypeSignature(int deviceId, List<Sensor> sensors) {
+    List<SensorType> signature = new ArrayList<>();
+    for (Sensor sensor : sensors) {
+      if (sensor.getSensorType() == SensorType.VARIANT) {
+        int sensorId = MetaUtil.getSensorIdFromName(sensor.getName());
+        signature.add(
+            VariantValueUtils.getValueType(
+                deviceId, sensorId, config.getVARIANT_VALUE_TYPE_PROPORTION()));
+      }
+    }
+    return signature;
+  }
+
+  private boolean hasNumericVariantTypes(int deviceId, List<Sensor> sensors) {
+    for (Sensor sensor : sensors) {
+      if (sensor.getSensorType() == SensorType.VARIANT) {
+        int sensorId = MetaUtil.getSensorIdFromName(sensor.getName());
+        SensorType valueType =
+            VariantValueUtils.getValueType(
+                deviceId, sensorId, config.getVARIANT_VALUE_TYPE_PROPORTION());
+        if (!VariantValueUtils.isNumericType(valueType)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  private List<DeviceSchema> applySensorsToDevices(
+      List<DeviceSchema> deviceSchemas, List<Sensor> sensors) {
+    List<DeviceSchema> result = new ArrayList<>(deviceSchemas.size());
+    for (DeviceSchema deviceSchema : deviceSchemas) {
+      result.add(
+          new DeviceSchema(
+              deviceSchema.getDeviceId(),
+              new ArrayList<>(sensors),
+              MetaUtil.getTags(deviceSchema.getDeviceId())));
+    }
+    return result;
   }
 
   private static Map<Integer, List<Integer>> initTableDeviceMap() {

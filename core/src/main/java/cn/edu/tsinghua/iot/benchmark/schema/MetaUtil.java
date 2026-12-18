@@ -205,6 +205,11 @@ public class MetaUtil {
     return Integer.parseInt(deviceName.substring(config.getDEVICE_NAME_PREFIX().length()));
   }
 
+  /** Extracts the numeric sensor ID from a generated sensor name. */
+  public static int getSensorIdFromName(String sensorName) {
+    return Integer.parseInt(sensorName.substring(config.getSENSOR_NAME_PREFIX().length()));
+  }
+
   public static List<List<String>> getClientFiles() {
     return CLIENT_FILES;
   }

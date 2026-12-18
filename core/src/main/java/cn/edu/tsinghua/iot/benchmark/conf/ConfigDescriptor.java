@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBSwitch;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBType;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBVersion;
 import cn.edu.tsinghua.iot.benchmark.utils.CommonAlgorithms;
+import cn.edu.tsinghua.iot.benchmark.utils.VariantValueUtils;
 import cn.edu.tsinghua.iot.benchmark.workload.enums.OutOfOrderMode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +37,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Properties;
@@ -220,6 +222,9 @@ public class ConfigDescriptor {
         config.setINSERT_DATATYPE_PROPORTION(
             properties.getProperty(
                 "INSERT_DATATYPE_PROPORTION", config.getINSERT_DATATYPE_PROPORTION()));
+        config.setVARIANT_VALUE_TYPE_PROPORTION(
+            properties.getProperty(
+                "VARIANT_VALUE_TYPE_PROPORTION", config.getVARIANT_VALUE_TYPE_PROPORTION()));
         config.setCOMPRESSOR(properties.getProperty("COMPRESSOR", config.getCOMPRESSOR()));
         config.setENCODING_BOOLEAN(
             properties.getProperty("ENCODING_BOOLEAN", config.getENCODING_BOOLEAN()));
@@ -1090,6 +1095,9 @@ public class ConfigDescriptor {
       LOGGER.error("VARIANT proportion must be a finite non-negative number.");
       return false;
     }
+    if (!checkVariantValueTypeProportion(variantProportion)) {
+      return false;
+    }
     if (variantProportion != 0
         && (dbType != DBType.IoTDB
             || config.getDbConfig().getDB_SWITCH().getVersion() != DBVersion.IOTDB_200
@@ -1109,6 +1117,44 @@ public class ConfigDescriptor {
     LOGGER.info(
         "Init SensorTypes: BOOLEAN:INT32:INT64:FLOAT:DOUBLE:TEXT:STRING:BLOB:TIMESTAMP:DATE:OBJECT:VARIANT= {}",
         config.getINSERT_DATATYPE_PROPORTION());
+    return true;
+  }
+
+  private boolean checkVariantValueTypeProportion(double variantSensorProportion) {
+    String[] proportions = config.getVARIANT_VALUE_TYPE_PROPORTION().split(":", -1);
+    if (proportions.length != config.getTypeNumber()) {
+      LOGGER.error(
+          "VARIANT_VALUE_TYPE_PROPORTION must contain {} values, but found {}.",
+          config.getTypeNumber(),
+          proportions.length);
+      return false;
+    }
+
+    BigDecimal sum = BigDecimal.ZERO;
+    for (int i = 0; i < proportions.length; i++) {
+      BigDecimal proportion;
+      try {
+        proportion = new BigDecimal(proportions[i].trim());
+      } catch (NumberFormatException e) {
+        LOGGER.error("VARIANT_VALUE_TYPE_PROPORTION contains an invalid proportion.");
+        return false;
+      }
+      if (proportion.signum() < 0) {
+        LOGGER.error("VARIANT value type proportions must be finite and non-negative.");
+        return false;
+      }
+      SensorType sensorType = SensorType.values()[i];
+      if (proportion.signum() != 0 && !VariantValueUtils.isSupportedValueType(sensorType)) {
+        LOGGER.error("VARIANT does not support actual value type {}.", sensorType);
+        return false;
+      }
+      sum = sum.add(proportion);
+    }
+    if (variantSensorProportion > 0 && sum.signum() <= 0) {
+      LOGGER.error(
+          "VARIANT_VALUE_TYPE_PROPORTION must have a positive sum when VARIANT is enabled.");
+      return false;
+    }
     return true;
   }
 

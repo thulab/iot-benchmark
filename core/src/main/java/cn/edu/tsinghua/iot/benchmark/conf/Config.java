@@ -155,6 +155,9 @@ public class Config {
   /** Insert proportions follow SensorType order, with VARIANT as the final slot. */
   private String INSERT_DATATYPE_PROPORTION = "1:1:1:1:1:1:0:0:0:0:0:0";
 
+  /** VARIANT 列实际写入值类型的比例，按设备和传感器确定，顺序与 SensorType 保持一致。 */
+  private String VARIANT_VALUE_TYPE_PROPORTION = "1:1:1:1:1:0:1:0:0:0:0:0";
+
   /** The compress of data */
   private String COMPRESSOR = "LZ4";
 
@@ -944,6 +947,14 @@ public class Config {
 
   public void setINSERT_DATATYPE_PROPORTION(String INSERT_DATATYPE_PROPORTION) {
     this.INSERT_DATATYPE_PROPORTION = INSERT_DATATYPE_PROPORTION;
+  }
+
+  public String getVARIANT_VALUE_TYPE_PROPORTION() {
+    return VARIANT_VALUE_TYPE_PROPORTION;
+  }
+
+  public void setVARIANT_VALUE_TYPE_PROPORTION(String VARIANT_VALUE_TYPE_PROPORTION) {
+    this.VARIANT_VALUE_TYPE_PROPORTION = VARIANT_VALUE_TYPE_PROPORTION;
   }
 
   public String getCOMPRESSOR() {
@@ -2063,6 +2074,9 @@ public class Config {
         + "\nINSERT_DATATYPE_PROPORTION='"
         + INSERT_DATATYPE_PROPORTION
         + '\''
+        + "\nVARIANT_VALUE_TYPE_PROPORTION='"
+        + VARIANT_VALUE_TYPE_PROPORTION
+        + '\''
         + "\nDEVICE_NUMBER="
         + DEVICE_NUMBER
         + "\nREAL_INSERT_RATE="
@@ -2173,6 +2187,8 @@ public class Config {
         "Data Amount", "INTERVAL_BETWEEN_WRITE_BATCH", this.INTERVAL_BETWEEN_WRITE_BATCH);
     configProperties.addProperty(
         "Data Amount", "INSERT_DATATYPE_PROPORTION", this.INSERT_DATATYPE_PROPORTION);
+    configProperties.addProperty(
+        "Data Amount", "VARIANT_VALUE_TYPE_PROPORTION", this.VARIANT_VALUE_TYPE_PROPORTION);
     configProperties.addProperty(
         "Data Amount",
         "ENCODINGS",
