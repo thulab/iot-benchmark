@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iot.benchmark.conf;
 
 import cn.edu.tsinghua.iot.benchmark.BenchmarkTestBase;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
 import cn.edu.tsinghua.iot.benchmark.mode.enums.BenchmarkMode;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBSwitch;
 import org.junit.After;
@@ -279,6 +280,74 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
     assertFalse("positive infinity must be rejected", ConfigDescriptor.getInstance().checkConfig());
     config.setNULL_RATIO(Double.NEGATIVE_INFINITY);
     assertFalse("negative infinity must be rejected", ConfigDescriptor.getInstance().checkConfig());
+  }
+
+  @Test
+  public void rejectUnsupportedFunctionsRegardlessOfCase() {
+    SQLDialect dialect = config.getIoTDB_DIALECT_MODE();
+    String function = config.getQUERY_AGGREGATE_FUN();
+    int tables = config.getIoTDB_TABLE_NUMBER();
+    try {
+      config.setDB_SWITCH(DBSwitch.DB_IOT_200_SESSION_BY_TABLET);
+      for (SQLDialect model : new SQLDialect[] {SQLDialect.TREE, SQLDialect.TABLE}) {
+        config.setIoTDB_DIALECT_MODE(model);
+        config.setQUERY_AGGREGATE_FUN("count");
+        assertTrue(ConfigDescriptor.getInstance().checkConfig());
+        config.setQUERY_AGGREGATE_FUN("MAX_BY");
+        assertFalse(ConfigDescriptor.getInstance().checkConfig());
+        config.setQUERY_AGGREGATE_FUN("Min_By");
+        assertFalse(ConfigDescriptor.getInstance().checkConfig());
+        config.setQUERY_AGGREGATE_FUN("TIME_DURATION");
+        assertEquals(model == SQLDialect.TREE, ConfigDescriptor.getInstance().checkConfig());
+      }
+    } finally {
+      config.setQUERY_AGGREGATE_FUN(function);
+      config.setIoTDB_DIALECT_MODE(dialect);
+      config.setIoTDB_TABLE_NUMBER(tables);
+    }
+  }
+
+  @Test
+  public void tableAggregatesRetainNativeNamesAndTranslateTreeAliases() throws Exception {
+    Path dir = Files.createTempDirectory("aggregate-conf");
+    Path file = dir.resolve("config.properties");
+    Path functions = dir.resolve("function.xml");
+    String original = System.getProperty(Constants.BENCHMARK_CONF);
+    Files.copy(Paths.get(original, "function.xml"), functions);
+    try {
+      System.setProperty(Constants.BENCHMARK_CONF, dir.toString());
+      Constructor<ConfigDescriptor> constructor = ConfigDescriptor.class.getDeclaredConstructor();
+      constructor.setAccessible(true);
+      for (String[] mapping :
+          new String[][] {
+            {"avg", "avg"},
+            {"AVG", "avg"},
+            {"LAST_BY", "last_by"},
+            {"First_By", "first_by"},
+            {"sum", "sum"},
+            {"max", "max"},
+            {"min", "min"},
+            {"count", "count"},
+            {"max_time", "last_by"},
+            {"min_time", "first_by"},
+            {"max_value", "max"},
+            {"min_value", "min"},
+            {"first_value", "first"},
+            {"last_value", "last"}
+          }) {
+        Files.writeString(
+            file, "IoTDB_DIALECT_MODE=table\nQUERY_AGGREGATE_FUN=" + mapping[0] + "\n");
+        assertEquals(
+            mapping[0], mapping[1], constructor.newInstance().getConfig().getQUERY_AGGREGATE_FUN());
+      }
+      Files.writeString(file, "IoTDB_DIALECT_MODE=tree\nQUERY_AGGREGATE_FUN=max_value\n");
+      assertEquals("max_value", constructor.newInstance().getConfig().getQUERY_AGGREGATE_FUN());
+    } finally {
+      System.setProperty(Constants.BENCHMARK_CONF, original);
+      Files.deleteIfExists(file);
+      Files.deleteIfExists(functions);
+      Files.deleteIfExists(dir);
+    }
   }
 
   /**

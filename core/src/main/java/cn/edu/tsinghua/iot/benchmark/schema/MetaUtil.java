@@ -2,7 +2,6 @@ package cn.edu.tsinghua.iot.benchmark.schema;
 
 import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.conf.ConfigDescriptor;
-import cn.edu.tsinghua.iot.benchmark.conf.Constants;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
 import cn.edu.tsinghua.iot.benchmark.exception.WorkloadException;
@@ -50,17 +49,8 @@ public class MetaUtil {
   /** tableId(deviceId) maps to groupId(tableId) according to SG_STRATEGY */
   public static int mappingId(int objectId, int objectNumber, int allocatingObjectNumber)
       throws WorkloadException {
-    switch (config.getSG_STRATEGY()) {
-      case Constants.MOD_SG_ASSIGN_MODE:
-        return objectId % allocatingObjectNumber;
-      case Constants.HASH_SG_ASSIGN_MODE:
-        return String.valueOf(objectId).hashCode() % allocatingObjectNumber;
-      case Constants.DIV_SG_ASSIGN_MODE:
-        int itemPerObject = objectNumber / allocatingObjectNumber;
-        return itemPerObject == 0 ? objectId : (objectId / itemPerObject) % allocatingObjectNumber;
-      default:
-        throw new WorkloadException("Unsupported SG_STRATEGY: " + config.getSG_STRATEGY());
-    }
+    return CommonAlgorithms.mappingId(
+        objectId, objectNumber, allocatingObjectNumber, config.getSG_STRATEGY());
   }
 
   /**
@@ -82,7 +72,8 @@ public class MetaUtil {
       for (int deviceId = 0; deviceId < config.getDEVICE_NUMBER(); deviceId++) {
         // Calculate tableId from deviceId
         int tableId =
-            mappingId(deviceId, config.getDEVICE_NUMBER(), config.getIoTDB_TABLE_NUMBER());
+            mappingId(
+                getDeviceId(deviceId), config.getDEVICE_NUMBER(), config.getIoTDB_TABLE_NUMBER());
         tableDeviceMap
             .computeIfAbsent(
                 tableId,
@@ -114,15 +105,14 @@ public class MetaUtil {
       Set<String> groups) {
     Map<Integer, Integer> deviceDistributionForClient =
         CommonAlgorithms.distributeDevicesToClients(config.getDEVICE_NUMBER(), clientNumber);
-    int deviceIndex = MetaUtil.getDeviceId(0);
+    int deviceIndex = 0;
     List<Integer> deviceIds = sortDeviceId();
     for (int clientId = 0; clientId < clientNumber; clientId++) {
       int deviceNumber = deviceDistributionForClient.get(clientId);
       List<DeviceSchema> deviceSchemasList = new ArrayList<>();
       for (int d = 0; d < deviceNumber; d++) {
-        DeviceSchema deviceSchema =
-            new DeviceSchema(
-                deviceIds.get(deviceIndex), sensors, MetaUtil.getTags(deviceIds.get(deviceIndex)));
+        int deviceId = getDeviceId(deviceIds.get(deviceIndex));
+        DeviceSchema deviceSchema = new DeviceSchema(deviceId, sensors, getTags(deviceId));
         deviceSchemasList.add(deviceSchema);
         nameDataSchema.putIfAbsent(deviceSchema.getDevice(), deviceSchema);
         groups.add(deviceSchema.getGroup());

@@ -32,7 +32,6 @@ import cn.edu.tsinghua.iot.benchmark.entity.DeviceSummary;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
-import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.exception.OperationFailException;
 import cn.edu.tsinghua.iot.benchmark.iotdb200.IoTDB;
 import cn.edu.tsinghua.iot.benchmark.iotdb200.utils.IoTDBUtils;
@@ -57,6 +56,7 @@ import org.slf4j.LoggerFactory;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -104,6 +104,19 @@ public class SessionStrategy extends DMLStrategy {
   }
 
   private Status insertOneBatchByTablet(IBatch batch) {
+    if (sessionManager instanceof TreeSessionManager tree && batch.hasNext()) {
+      Map<String, Tablet> tablets = genTreeTablets(iotdb, batch);
+      task =
+          service.submit(
+              () -> {
+                try {
+                  tree.insertTablets(tablets);
+                } catch (IoTDBConnectionException | StatementExecutionException e) {
+                  throw new OperationFailException(e);
+                }
+              });
+      return waitWriteTaskToFinishAndGetStatus();
+    }
     Tablet tablet = genTablet(iotdb, batch);
     task =
         service.submit(
@@ -117,6 +130,21 @@ public class SessionStrategy extends DMLStrategy {
     return waitWriteTaskToFinishAndGetStatus();
   }
 
+  static Map<String, Tablet> genTreeTablets(IoTDB iotdb, IBatch batch) {
+    Map<String, Tablet> tablets = new LinkedHashMap<>();
+    while (true) {
+      String device = iotdb.getInsertTargetName(batch.getDeviceSchema());
+      if (tablets.put(device, genTablet(iotdb, batch)) != null) {
+        throw new IllegalArgumentException("Duplicate device in insertTablets: " + device);
+      }
+      if (!batch.hasNext()) {
+        return tablets;
+      }
+      batch.next();
+    }
+  }
+
+  /** One tablet per tree device, or one relational tablet for all devices of a table. */
   static Tablet genTablet(IoTDB iotdb, IBatch batch) {
     List<IMeasurementSchema> schemaList = new ArrayList<>();
     List<ColumnCategory> columnTypes = new ArrayList<>();
@@ -125,106 +153,107 @@ public class SessionStrategy extends DMLStrategy {
       iotdb.deleteIDColumnIfNecessary(columnTypes, sensors, batch);
     }
     iotdb.addIDColumnIfNecessary(columnTypes, sensors, batch);
-    int sensorIndex = 0;
-    for (Sensor sensor : sensors) {
-      SensorType dataSensorType = sensor.getSensorType();
+    boolean table = config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE;
+    if (table) {
+      // Appending tag values traverses the batch.
+      batch.reset();
+    }
+    TSDataType[] valueTypes = new TSDataType[sensors.size()];
+    for (int column = 0; column < sensors.size(); column++) {
+      Sensor sensor = sensors.get(column);
+      valueTypes[column] = TSDataType.valueOf(sensor.getSensorType().name());
       schemaList.add(
           new MeasurementSchema(
               sensor.getName(),
-              Enum.valueOf(TSDataType.class, dataSensorType.name),
-              Enum.valueOf(
-                  TSEncoding.class,
-                  Objects.requireNonNull(IoTDB.getEncodingType(dataSensorType)))));
-      sensorIndex++;
+              valueTypes[column],
+              TSEncoding.valueOf(
+                  Objects.requireNonNull(IoTDB.getEncodingType(sensor.getSensorType())))));
     }
-    String deviceId = iotdb.getInsertTargetName(batch.getDeviceSchema());
+    int deviceCount = table ? config.getDEVICE_NUM_PER_WRITE() : 1;
+    String target = iotdb.getInsertTargetName(batch.getDeviceSchema());
     Tablet tablet =
         iotdb.createTablet(
-            deviceId,
-            schemaList,
-            columnTypes,
-            batch.getRecords().size() * config.getDEVICE_NUM_PER_WRITE());
-    int stepOff = 0;
-    batch.reset();
-    // Convert multiple batches to tablets
-    for (int loop = 0; loop < config.getDEVICE_NUM_PER_WRITE(); loop++) {
-      for (int recordIndex = stepOff;
-          recordIndex < (batch.getRecords().size() + stepOff);
-          recordIndex++) {
-        Record record = batch.getRecords().get(recordIndex % batch.getRecords().size());
-        sensorIndex = 0;
-        long currentTime = record.getTimestamp();
-        tablet.addTimestamp(recordIndex, currentTime);
-        for (int recordValueIndex = 0;
-            recordValueIndex < record.getRecordDataValue().size();
-            recordValueIndex++) {
-          Object value = record.getRecordDataValue().get(recordValueIndex);
-          // Sparse matrix write (NULL_RATIO): a cell left untouched in the Tablet is naturally
-          // null, so a null value needs no addValue call at all. addTimestamp already ran
-          // initBitMapsWithApiUsage, which markAll()s every column, and each typed addValue
-          // unmarks only its own cell - so skipping the call leaves this cell marked, i.e. null.
-          // The typed overloads below would NPE on a null, and the measurement-name overload
-          // would reach the same place indirectly.
+            target, schemaList, columnTypes, batch.getRecords().size() * deviceCount);
+    int row = 0;
+    for (int device = 0; device < deviceCount; device++) {
+      if (table
+          && device > 0
+          && !target.equals(iotdb.getInsertTargetName(batch.getDeviceSchema()))) {
+        throw new IllegalArgumentException(
+            "A single Tablet cannot contain devices from different tables");
+      }
+      // Resolve only the field types. The Tablet keeps its declared schema and STRING tags.
+      if (table && config.hasVariant()) {
+        List<Sensor> fields = batch.getDeviceSchema().getValueSensors();
+        for (int column = 0; column < fields.size(); column++) {
+          valueTypes[column] = TSDataType.valueOf(fields.get(column).getSensorType().name());
+        }
+      }
+      for (Record record : batch.getRecords()) {
+        tablet.addTimestamp(row, record.getTimestamp());
+        List<Object> values = record.getRecordDataValue();
+        for (int column = 0; column < values.size(); column++) {
+          Object value = values.get(column);
+          // addTimestamp marks every cell null until addValue unmarks it.
           if (value == null) {
-            sensorIndex++;
             continue;
           }
-          switch (sensors.get(sensorIndex).getSensorType()) {
+          TSDataType type = valueTypes[column];
+          switch (type) {
             case BOOLEAN:
-              tablet.addValue(recordIndex, recordValueIndex, (boolean) value);
+              tablet.addValue(row, column, (boolean) value);
               break;
             case INT32:
-              tablet.addValue(recordIndex, recordValueIndex, (int) value);
+              tablet.addValue(row, column, (int) value);
               break;
             case INT64:
+              tablet.addValue(row, column, (long) value);
+              break;
             case TIMESTAMP:
-              tablet.addValue(recordIndex, recordValueIndex, (long) value);
+              tablet.addValue(row, column, TSDataType.TIMESTAMP, (long) value);
               break;
             case FLOAT:
-              tablet.addValue(recordIndex, recordValueIndex, (float) value);
+              tablet.addValue(row, column, (float) value);
               break;
             case DOUBLE:
-              tablet.addValue(recordIndex, recordValueIndex, (double) value);
+              tablet.addValue(row, column, (double) value);
               break;
             case TEXT:
             case STRING:
             case BLOB:
+              // The untyped byte[] overload would turn both TEXT and STRING into BLOB.
               tablet.addValue(
-                  recordIndex,
-                  recordValueIndex,
+                  row,
+                  column,
+                  type,
                   binaryCache.computeIfAbsent((String) value, BytesUtils::valueOf).getValues());
               break;
             case OBJECT:
-              tablet.addValue(recordIndex, recordValueIndex, true, 0, (byte[]) value);
+              tablet.addValue(row, column, true, 0, (byte[]) value);
               break;
             case DATE:
-              tablet.addValue(recordIndex, recordValueIndex, (LocalDate) value);
+              tablet.addValue(row, column, (LocalDate) value);
               break;
             default:
-              LOGGER.error("Unsupported Type: {}", sensors.get(sensorIndex).getSensorType());
+              throw new IllegalArgumentException("Unsupported type: " + type);
           }
-          sensorIndex++;
         }
+        row++;
       }
-      if (batch.hasNext()) {
+      if (device + 1 < deviceCount) {
         batch.next();
       }
-      stepOff += batch.getRecords().size();
     }
     return tablet;
   }
 
   private Status insertOneBatchByRecord(IBatch batch, String deviceId) {
     int failRecord = 0;
-    List<String> sensors =
-        batch.getDeviceSchema().getSensors().stream()
-            .map(Sensor::getName)
-            .collect(Collectors.toList());
+    List<Sensor> fields = batch.getDeviceSchema().getSensors();
+    List<String> sensors = fields.stream().map(Sensor::getName).collect(Collectors.toList());
+    List<TSDataType> dataTypes = IoTDBUtils.constructDataTypes(fields, fields.size());
     for (Record record : batch.getRecords()) {
       long timestamp = record.getTimestamp();
-      List<TSDataType> dataTypes =
-          IoTDBUtils.constructDataTypes(
-              batch.getDeviceSchema().getSensors(), record.getRecordDataValue().size());
       List<Object> recordDataValue = convertTypeForBLOB(record, dataTypes);
       try {
         sessionManager.insertRecord(deviceId, timestamp, sensors, dataTypes, recordDataValue);
@@ -246,18 +275,14 @@ public class SessionStrategy extends DMLStrategy {
     List<List<String>> measurementsList = new ArrayList<>();
     List<List<TSDataType>> typesList = new ArrayList<>();
     List<List<Object>> valuesList = new ArrayList<>();
-    List<String> sensors =
-        batch.getDeviceSchema().getSensors().stream()
-            .map(Sensor::getName)
-            .collect(Collectors.toList());
     while (true) {
+      List<Sensor> fields = batch.getDeviceSchema().getSensors();
+      List<String> sensors = fields.stream().map(Sensor::getName).collect(Collectors.toList());
+      List<TSDataType> dataTypes = IoTDBUtils.constructDataTypes(fields, fields.size());
       for (Record record : batch.getRecords()) {
         deviceIds.add(deviceId);
         times.add(record.getTimestamp());
         measurementsList.add(sensors);
-        List<TSDataType> dataTypes =
-            IoTDBUtils.constructDataTypes(
-                batch.getDeviceSchema().getSensors(), record.getRecordDataValue().size());
         valuesList.add(convertTypeForBLOB(record, dataTypes));
         typesList.add(dataTypes);
       }

@@ -22,6 +22,8 @@ package cn.edu.tsinghua.iot.benchmark.schema.schemaImpl;
 import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.exception.WorkloadException;
 import cn.edu.tsinghua.iot.benchmark.schema.MetaUtil;
 import cn.edu.tsinghua.iot.benchmark.utils.ReadWriteIOUtils;
@@ -148,8 +150,24 @@ public class DeviceSchema implements Cloneable {
     this.group = group;
   }
 
+  /** Tree schemas declare the device's actual types. Table schemas retain VARIANT fields. */
   public List<Sensor> getSensors() {
+    if (config.hasVariant() && config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE) {
+      return getValueSensors();
+    }
     return new ArrayList<>(sensors);
+  }
+
+  /** Resolve by name so a single-column batch still uses its original field's distribution. */
+  public List<Sensor> getValueSensors() {
+    List<Sensor> result = new ArrayList<>(sensors);
+    for (int i = 0; i < result.size(); i++) {
+      Sensor sensor = result.get(i);
+      if (sensor.getSensorType() == SensorType.VARIANT) {
+        result.set(i, config.getVariantColumn(sensor.getName()).sensor(deviceId));
+      }
+    }
+    return result;
   }
 
   public void setSensors(List<Sensor> sensors) {

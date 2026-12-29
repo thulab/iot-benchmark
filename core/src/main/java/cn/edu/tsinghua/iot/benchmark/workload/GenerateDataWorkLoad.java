@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.exception.WorkloadException;
 import cn.edu.tsinghua.iot.benchmark.function.Function;
 import cn.edu.tsinghua.iot.benchmark.function.FunctionParam;
+import cn.edu.tsinghua.iot.benchmark.schema.VariantColumn;
 import cn.edu.tsinghua.iot.benchmark.utils.TimeUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,10 +52,12 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
   private static final long timeStampConst =
       TimeUtils.getTimestampConst(config.getTIMESTAMP_PRECISION());
 
-  /**
-   * workloadValues[SENSOR_NUMBER][WORKLOAD_BUFFER_SIZE]。 For those regular data, a piece of data of
-   * each sensor is stored for rapid generation according to the law this must after timeStampConst
-   */
+  // Each column has one buffer per concrete type, laid out in consecutive blocks. Ordinary
+  // columns still use a single block. No values or type decisions are generated per device row.
+  private static final VariantColumn[] variants =
+      config.getSENSORS().stream()
+          .map(s -> config.getVariantColumn(s.getName()))
+          .toArray(VariantColumn[]::new);
   private static final Object[][] workloadValues = initWorkloadValues();
 
   private static final long OUT_OF_ORDER_BASE =
@@ -76,10 +79,10 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
             Math.floorMod(stepOffset * (deviceIndex + 1), (long) config.getWORKLOAD_BUFFER_SIZE());
     if (colIndex == -1) {
       for (int i = 0; i < config.getSENSOR_NUMBER(); i++) {
-        values.add(workloadValues[i][index]);
+        values.add(valueAt(deviceIndex, i, index));
       }
     } else {
-      values.add(workloadValues[colIndex][index]);
+      values.add(valueAt(deviceIndex, colIndex, index));
     }
     // Sparse matrix write: each cell is null with probability NULL_RATIO, independently. The
     // values list is a fresh copy, so setting null here never mutates the shared static
@@ -95,6 +98,14 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
       }
     }
     return values;
+  }
+
+  private static Object valueAt(int deviceId, int column, int index) {
+    VariantColumn variant = variants[column];
+    if (variant != null) {
+      index += variant.slot(deviceId) * config.getWORKLOAD_BUFFER_SIZE();
+    }
+    return workloadValues[column][index];
   }
 
   /**
@@ -189,56 +200,18 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
     if (config.hasWrite()) {
       int sensorNumber = config.getSENSOR_NUMBER();
       // if the first number in OPERATION_PROPORTION not equals to 0, then write data
-      workloadValues = new Object[sensorNumber][config.getWORKLOAD_BUFFER_SIZE()];
+      workloadValues = new Object[sensorNumber][];
+      List<Sensor> sensors = config.getSENSORS();
+      int blockSize = config.getWORKLOAD_BUFFER_SIZE();
       for (int sensorIndex = 0; sensorIndex < sensorNumber; sensorIndex++) {
-        Sensor sensor = config.getSENSORS().get(sensorIndex);
-        for (int i = 0; i < config.getWORKLOAD_BUFFER_SIZE(); i++) {
-          // This time stamp is only used to generate periodic data. So the timestamp is also
-          // periodic
-          long currentTimestamp = getCurrentTimestampStatic(i);
-          Object value;
-          FunctionParam param = config.getSENSOR_FUNCTION().get(sensor.getName());
-          Number number = Function.getValueByFunctionIdAndParam(param, currentTimestamp);
-          switch (sensor.getSensorType()) {
-            case BOOLEAN:
-              value = number.floatValue() > ((param.getMax() + param.getMin()) / 2);
-              break;
-            case INT32:
-              value = number.intValue();
-              break;
-            case INT64:
-            case TIMESTAMP:
-              value = number.longValue();
-              break;
-            case FLOAT:
-              value = (float) (Math.round(number.floatValue() * ratio) / ratio);
-              break;
-            case DOUBLE:
-              value = Math.round(number.doubleValue() * ratio) / ratio;
-              break;
-            case TEXT:
-            case STRING:
-            case BLOB:
-              StringBuffer builder = new StringBuffer(config.getSTRING_LENGTH());
-              for (int k = 0; k < config.getSTRING_LENGTH(); k++) {
-                builder.append(CHAR_TABLE.charAt(dataRandom.nextInt(CHAR_TABLE.length())));
-              }
-              value = builder.toString();
-              break;
-            case OBJECT:
-              byte[] object = new byte[config.getOBJECT_LENGTH()];
-              dataRandom.nextBytes(object);
-              value = object;
-              break;
-            case DATE:
-              value = LocalDate.ofEpochDay(number.shortValue());
-              break;
-            default:
-              throw new UnsupportedOperationException(
-                  sensor.getSensorType() + ": This data type is not supported.");
-          }
-          workloadValues[sensorIndex][i] = value;
+        VariantColumn variant = variants[sensorIndex];
+        List<Sensor> concrete =
+            variant == null ? List.of(sensors.get(sensorIndex)) : variant.getSensors();
+        Object[] buffer = new Object[blockSize * concrete.size()];
+        for (int slot = 0; slot < concrete.size(); slot++) {
+          fillBuffer(concrete.get(slot), buffer, slot * blockSize, ratio);
         }
+        workloadValues[sensorIndex] = buffer;
         if (sensorIndex % 5000 == 0) {
           LOGGER.info(
               "Finish {} % WorkLoad Buffer", (sensorIndex * 100.0 / config.getSENSOR_NUMBER()));
@@ -249,5 +222,55 @@ public abstract class GenerateDataWorkLoad extends DataWorkLoad {
     }
     LOGGER.info("Finish Generating WorkLoad");
     return workloadValues;
+  }
+
+  private static void fillBuffer(Sensor sensor, Object[] buffer, int offset, double ratio) {
+    FunctionParam param = config.getSENSOR_FUNCTION().get(sensor.getName());
+    for (int i = 0; i < config.getWORKLOAD_BUFFER_SIZE(); i++) {
+      // This time stamp is only used to generate periodic data. So the timestamp is also
+      // periodic
+      long currentTimestamp = getCurrentTimestampStatic(i);
+      Object value;
+      Number number = Function.getValueByFunctionIdAndParam(param, currentTimestamp);
+      switch (sensor.getSensorType()) {
+        case BOOLEAN:
+          value = number.floatValue() > ((param.getMax() + param.getMin()) / 2);
+          break;
+        case INT32:
+          value = number.intValue();
+          break;
+        case INT64:
+        case TIMESTAMP:
+          value = number.longValue();
+          break;
+        case FLOAT:
+          value = (float) (Math.round(number.floatValue() * ratio) / ratio);
+          break;
+        case DOUBLE:
+          value = Math.round(number.doubleValue() * ratio) / ratio;
+          break;
+        case TEXT:
+        case STRING:
+        case BLOB:
+          StringBuffer builder = new StringBuffer(config.getSTRING_LENGTH());
+          for (int k = 0; k < config.getSTRING_LENGTH(); k++) {
+            builder.append(CHAR_TABLE.charAt(dataRandom.nextInt(CHAR_TABLE.length())));
+          }
+          value = builder.toString();
+          break;
+        case OBJECT:
+          byte[] object = new byte[config.getOBJECT_LENGTH()];
+          dataRandom.nextBytes(object);
+          value = object;
+          break;
+        case DATE:
+          value = LocalDate.ofEpochDay(number.shortValue());
+          break;
+        default:
+          throw new UnsupportedOperationException(
+              sensor.getSensorType() + ": This data type is not supported.");
+      }
+      buffer[offset + i] = value;
+    }
   }
 }
