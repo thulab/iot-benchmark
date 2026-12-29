@@ -89,6 +89,8 @@ mvn clean package -Dmaven.test.skip=true
 ```
 该命令会编译 IoT Benchmark 的 `core` 模块，以及根 `pom.xml` 中默认启用的所有模块。
 
+`iotdb-2.0` 模块需要包含 apache/iotdb#19308 的 Java SDK。如果快照仓库中的制品早于该变更，可在 IoTDB 的 `43dc0742e4` 版本执行 `mvn install -pl iotdb-client/session,iotdb-client/jdbc -am -DskipTests` 安装客户端，再构建 benchmark。
+
 ## 3.3. 快速开始
 
 提示：本文档中所有测试结果均出自如下环境：

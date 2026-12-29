@@ -94,6 +94,8 @@ mvn clean package -Dmaven.test.skip=true
 ```
 This command will compile the `core` module and all modules enabled in the root `pom.xml`.
 
+The `iotdb-2.0` module requires the Java SDK with apache/iotdb#19308. If your snapshot repository predates that change, install the client from IoTDB revision `43dc0742e4` with `mvn install -pl iotdb-client/session,iotdb-client/jdbc -am -DskipTests` in the IoTDB checkout before building the benchmark.
+
 ## 3.3. Quick Start
 
 Tip: All test results in this document are from the following environment:

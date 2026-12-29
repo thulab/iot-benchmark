@@ -23,6 +23,7 @@ import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iot.benchmark.entity.Batch.Batch;
 import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
+import cn.edu.tsinghua.iot.benchmark.entity.Batch.MultiDeviceBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
@@ -37,7 +38,6 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Paths;
@@ -105,20 +105,65 @@ public class SessionStrategyNullTabletTest {
             new Record(2L, new ArrayList<>(Arrays.asList(2.5D, 20L, "v2")))));
   }
 
-  private Tablet genTablet(SQLDialect dialect, Batch batch) throws Exception {
+  private IoTDB adapter(SQLDialect dialect) throws Exception {
     CONFIG.setIoTDB_DIALECT_MODE(dialect);
     DBConfig dbConfig = new DBConfig();
     dbConfig.setDB_SWITCH(DBSwitch.DB_IOT_200_SESSION_BY_TABLET);
     dbConfig.setDB_NAME("benchmark");
-    // The protected constructor only initializes the model strategy; genTablet never touches
-    // the DML strategy, so no session connection is required.
-    Constructor<IoTDB> constructor =
-        IoTDB.class.getDeclaredConstructor(DBConfig.class, boolean.class);
-    constructor.setAccessible(true);
-    IoTDB iotdb = constructor.newInstance(dbConfig, false);
+    return new IoTDB(dbConfig, false);
+  }
+
+  private Tablet genTablet(SQLDialect dialect, IBatch batch) throws Exception {
     Method method = SessionStrategy.class.getDeclaredMethod("genTablet", IoTDB.class, IBatch.class);
     method.setAccessible(true);
-    return (Tablet) method.invoke(null, iotdb, batch);
+    return (Tablet) method.invoke(null, adapter(dialect), batch);
+  }
+
+  private MultiDeviceBatch twoDevices() {
+    MultiDeviceBatch batch = new MultiDeviceBatch(2);
+    for (int device = 0; device < 2; device++) {
+      Batch part = newBatch();
+      part.getDeviceSchema().setDevice("d_" + device);
+      part.getRecords().get(0).getRecordDataValue().set(1, 10L + device);
+      batch.addSchemaAndContent(part.getDeviceSchema(), part.getRecords());
+    }
+    return batch;
+  }
+
+  @Test
+  public void treeTabletsKeepDevicePathsAndRowsTogether() throws Exception {
+    CONFIG.setDEVICE_NUM_PER_WRITE(2);
+    MultiDeviceBatch batch = twoDevices();
+    Method method =
+        SessionStrategy.class.getDeclaredMethod("genTreeTablets", IoTDB.class, IBatch.class);
+    method.setAccessible(true);
+    Map<?, ?> tablets = (Map<?, ?>) method.invoke(null, adapter(SQLDialect.TREE), batch);
+    assertEquals(2, tablets.size());
+    for (int device = 0; device < 2; device++) {
+      String path = "root.benchmark.g_0.beijing.d_" + device;
+      Tablet tablet = (Tablet) tablets.get(path);
+      assertNotNull(tablet);
+      assertEquals(path, tablet.getDeviceId());
+      assertEquals(2, tablet.getRowSize());
+      assertEquals(1L, tablet.getTimestamps()[0]);
+      assertEquals(10L + device, tablet.getValue(0, 1));
+      assertTrue(tablet.isNull(0, 0));
+    }
+    batch.finishCheck();
+  }
+
+  @Test
+  public void tableTabletKeepsBothDeviceTagsInOneTablet() throws Exception {
+    CONFIG.setDEVICE_NUM_PER_WRITE(2);
+    MultiDeviceBatch batch = twoDevices();
+    Tablet tablet = genTablet(SQLDialect.TABLE, batch);
+    assertEquals(4, tablet.getRowSize());
+    for (int row = 0; row < 4; row++) {
+      assertEquals("d_" + row / 2, tablet.getDeviceID(row).segment(1));
+    }
+    assertEquals(10L, tablet.getValue(0, 1));
+    assertEquals(11L, tablet.getValue(2, 1));
+    batch.finishCheck();
   }
 
   private BitMap[] bitMapsOf(Tablet tablet) throws Exception {

@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iot.benchmark.client.operation.Operation;
 import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iot.benchmark.constant.ThreadName;
+import cn.edu.tsinghua.iot.benchmark.entity.Batch.Batch;
 import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.DeviceSummary;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
@@ -57,6 +58,7 @@ import org.slf4j.LoggerFactory;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -104,6 +106,17 @@ public class SessionStrategy extends DMLStrategy {
   }
 
   private Status insertOneBatchByTablet(IBatch batch) {
+    if (config.isTreeMultiDeviceTestInsert()) {
+      Map<String, Tablet> tablets = genTreeTablets(iotdb, batch);
+      TreeSessionManager treeSession = (TreeSessionManager) sessionManager;
+      task =
+          service.submit(
+              () -> {
+                treeSession.testInsertTablets(tablets);
+                return null;
+              });
+      return waitWriteTaskToFinishAndGetStatus();
+    }
     Tablet tablet = genTablet(iotdb, batch);
     task =
         service.submit(
@@ -117,7 +130,28 @@ public class SessionStrategy extends DMLStrategy {
     return waitWriteTaskToFinishAndGetStatus();
   }
 
+  static Map<String, Tablet> genTreeTablets(IoTDB iotdb, IBatch batch) {
+    Map<String, Tablet> tablets = new LinkedHashMap<>();
+    while (true) {
+      Batch deviceBatch = new Batch(batch.getDeviceSchema(), batch.getRecords());
+      Tablet tablet = genTablet(iotdb, deviceBatch, 1);
+      String device = tablet.getDeviceId();
+      if (tablets.put(device, tablet) != null) {
+        throw new IllegalArgumentException(
+            "Repeated device in multi-device Tablet batch: " + device);
+      }
+      if (!batch.hasNext()) {
+        return tablets;
+      }
+      batch.next();
+    }
+  }
+
   static Tablet genTablet(IoTDB iotdb, IBatch batch) {
+    return genTablet(iotdb, batch, config.getDEVICE_NUM_PER_WRITE());
+  }
+
+  private static Tablet genTablet(IoTDB iotdb, IBatch batch, int deviceCount) {
     List<IMeasurementSchema> schemaList = new ArrayList<>();
     List<ColumnCategory> columnTypes = new ArrayList<>();
     List<Sensor> sensors = batch.getDeviceSchema().getSensors();
@@ -140,14 +174,11 @@ public class SessionStrategy extends DMLStrategy {
     String deviceId = iotdb.getInsertTargetName(batch.getDeviceSchema());
     Tablet tablet =
         iotdb.createTablet(
-            deviceId,
-            schemaList,
-            columnTypes,
-            batch.getRecords().size() * config.getDEVICE_NUM_PER_WRITE());
+            deviceId, schemaList, columnTypes, batch.getRecords().size() * deviceCount);
     int stepOff = 0;
     batch.reset();
     // Convert multiple batches to tablets
-    for (int loop = 0; loop < config.getDEVICE_NUM_PER_WRITE(); loop++) {
+    for (int loop = 0; loop < deviceCount; loop++) {
       for (int recordIndex = stepOff;
           recordIndex < (batch.getRecords().size() + stepOff);
           recordIndex++) {

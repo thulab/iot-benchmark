@@ -101,7 +101,11 @@ public class TableSessionManager extends SessionManager {
       tableSession.executeNonQueryStatement(sql.toString());
       isFirstExecution = false;
     }
-    tableSession.insert(tablet);
+    if (testInsertStage == null) {
+      tableSession.insert(tablet);
+    } else {
+      tableSession.testInsert(tablet, testInsertStage);
+    }
   }
 
   @Override
