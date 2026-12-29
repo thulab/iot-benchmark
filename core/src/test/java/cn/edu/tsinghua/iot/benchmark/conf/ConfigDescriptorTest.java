@@ -281,6 +281,46 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
     assertFalse("negative infinity must be rejected", ConfigDescriptor.getInstance().checkConfig());
   }
 
+  @Test
+  public void tableAggregatesRetainNativeNamesAndTranslateTreeAliases() throws Exception {
+    Path dir = Files.createTempDirectory("aggregate-conf");
+    Path file = dir.resolve("config.properties");
+    Path functions = dir.resolve("function.xml");
+    String original = System.getProperty(Constants.BENCHMARK_CONF);
+    Files.copy(Paths.get(original, "function.xml"), functions);
+    try {
+      System.setProperty(Constants.BENCHMARK_CONF, dir.toString());
+      Constructor<ConfigDescriptor> constructor = ConfigDescriptor.class.getDeclaredConstructor();
+      constructor.setAccessible(true);
+      for (String[] mapping :
+          new String[][] {
+            {"avg", "avg"},
+            {"sum", "sum"},
+            {"max", "max"},
+            {"min", "min"},
+            {"count", "count"},
+            {"max_time", "last_by"},
+            {"min_time", "first_by"},
+            {"max_value", "max"},
+            {"min_value", "min"},
+            {"first_value", "first"},
+            {"last_value", "last"}
+          }) {
+        Files.writeString(
+            file, "IoTDB_DIALECT_MODE=table\nQUERY_AGGREGATE_FUN=" + mapping[0] + "\n");
+        assertEquals(
+            mapping[0], mapping[1], constructor.newInstance().getConfig().getQUERY_AGGREGATE_FUN());
+      }
+      Files.writeString(file, "IoTDB_DIALECT_MODE=tree\nQUERY_AGGREGATE_FUN=max_value\n");
+      assertEquals("max_value", constructor.newInstance().getConfig().getQUERY_AGGREGATE_FUN());
+    } finally {
+      System.setProperty(Constants.BENCHMARK_CONF, original);
+      Files.deleteIfExists(file);
+      Files.deleteIfExists(functions);
+      Files.deleteIfExists(dir);
+    }
+  }
+
   /**
    * The value must arrive through the configuration file, which is the path users actually use: the
    * other tests here set the field directly and so would keep passing if {@code loadProps} stopped

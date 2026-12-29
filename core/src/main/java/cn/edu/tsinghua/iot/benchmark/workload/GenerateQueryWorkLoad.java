@@ -53,8 +53,14 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(GenerateQueryWorkLoad.class);
 
-  private static volatile List<DeviceSchema> cachedQueryDeviceSchemaListTypeAllow = null;
-  private static volatile List<DeviceSchema> cachedQueryDeviceSchemaListTypeFiltered = null;
+  // A fixed MIN/MAX query can admit a VARIANT column that a numeric predicate cannot use.
+  private enum Selection {
+    ALL,
+    VALUE,
+    AGGREGATE;
+
+    private volatile List<DeviceSchema> cached;
+  }
 
   private final Random queryDeviceRandom;
   private final Random querySensorRandom;
@@ -65,6 +71,12 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
   private Long currentWriteTimestamp = null;
   private final Map<Operation, AtomicLong> operationLoops = new ConcurrentHashMap<>();
   private static final Map<Integer, List<Integer>> tableDeviceMap = initTableDeviceMap();
+
+  /** Tree queries can fall back to devices in another group. Table queries never use this list. */
+  private static class TreeDevices {
+    static final List<Integer> ALL =
+        tableDeviceMap.values().stream().flatMap(List::stream).toList();
+  }
 
   public GenerateQueryWorkLoad(int id) {
     super(id);
@@ -82,30 +94,33 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
     return new PreciseQuery(queryDevices, timestamp);
   }
 
-  public List<DeviceSchema> getQueryDeviceSchema(boolean typeAllow, boolean fixedSQl)
+  public List<DeviceSchema> getQueryDeviceSchema(boolean typeAllow, boolean fixedSql)
       throws WorkloadException {
-    if (!fixedSQl) {
-      return getQueryDeviceSchemaList(typeAllow);
+    return getQueryDeviceSchema(typeAllow ? Selection.ALL : Selection.VALUE, fixedSql);
+  }
+
+  private List<DeviceSchema> getAggregateDevices(boolean typeAllow) throws WorkloadException {
+    return getQueryDeviceSchema(
+        typeAllow ? Selection.ALL : Selection.AGGREGATE, config.isENABLE_FIXED_QUERY());
+  }
+
+  private List<DeviceSchema> getQueryDeviceSchema(Selection selection, boolean fixedSql)
+      throws WorkloadException {
+    if (!fixedSql) {
+      return getQueryDeviceSchemaList(selection);
     }
-    if (typeAllow) {
-      if (cachedQueryDeviceSchemaListTypeAllow == null) {
-        synchronized (GenerateQueryWorkLoad.class) {
-          if (cachedQueryDeviceSchemaListTypeAllow == null) {
-            cachedQueryDeviceSchemaListTypeAllow = getQueryDeviceSchemaList(typeAllow);
-          }
+    // Preserve the shared filtered query and the original random sequence for ordinary workloads.
+    if (selection == Selection.AGGREGATE && !config.hasVariant()) {
+      selection = Selection.VALUE;
+    }
+    if (selection.cached == null) {
+      synchronized (selection) {
+        if (selection.cached == null) {
+          selection.cached = getQueryDeviceSchemaList(selection);
         }
       }
-      return cachedQueryDeviceSchemaListTypeAllow;
-    } else {
-      if (cachedQueryDeviceSchemaListTypeFiltered == null) {
-        synchronized (GenerateQueryWorkLoad.class) {
-          if (cachedQueryDeviceSchemaListTypeFiltered == null) {
-            cachedQueryDeviceSchemaListTypeFiltered = getQueryDeviceSchemaList(typeAllow);
-          }
-        }
-      }
-      return cachedQueryDeviceSchemaListTypeFiltered;
     }
+    return selection.cached;
   }
 
   @Override
@@ -169,8 +184,7 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
   @Override
   public AggRangeQuery getAggRangeQuery() throws WorkloadException {
     List<DeviceSchema> queryDevices =
-        getQueryDeviceSchema(
-            config.getQUERY_AGGREGATE_FUN().startsWith("count"), config.isENABLE_FIXED_QUERY());
+        getAggregateDevices(config.getQUERY_AGGREGATE_FUN().startsWith("count"));
     long startTimestamp = getQueryStartTimestamp(Operation.AGG_RANGE_QUERY);
     long endTimestamp = startTimestamp + config.getQUERY_INTERVAL();
     return new AggRangeQuery(
@@ -208,8 +222,7 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
             && config.getANOTHER_DBConfig().getDB_SWITCH() == DBSwitch.DB_INFLUX_2)) {
       typeAllow = false;
     }
-    List<DeviceSchema> queryDevices =
-        getQueryDeviceSchema(typeAllow, config.isENABLE_FIXED_QUERY());
+    List<DeviceSchema> queryDevices = getAggregateDevices(typeAllow);
     long startTimestamp = getQueryStartTimestamp(Operation.GROUP_BY_QUERY);
     long endTimestamp = startTimestamp + config.getQUERY_INTERVAL();
     return new GroupByQuery(
@@ -268,15 +281,13 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
     return Constants.START_TIMESTAMP * timeStampConst + timestampOffset;
   }
 
-  /**
-   * Return the list of deviceSchema.
-   *
-   * <p>TODO When multi-table query is supported, there is no need to.
-   *
-   * @param typeAllow true: allow generating bool and text type.
-   */
-  private List<DeviceSchema> getQueryDeviceSchemaList(boolean typeAllow) throws WorkloadException {
+  /** Sample the original query first. Resolve types only for VARIANT fields used in the SQL. */
+  private List<DeviceSchema> getQueryDeviceSchemaList(Selection selection)
+      throws WorkloadException {
     checkQuerySchemaParams();
+    boolean typeAllow = selection == Selection.ALL;
+    boolean selectedVariant = false;
+    List<Sensor> projection = null;
     List<DeviceSchema> queryDevices = new ArrayList<>();
     List<Integer> queryDeviceIds = new ArrayList<>();
     List<Sensor> sensors = config.getSENSORS();
@@ -286,16 +297,15 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
         MetaUtil.mappingId(deviceId, config.getDEVICE_NUMBER(), config.getIoTDB_TABLE_NUMBER());
     List<Integer> devices = tableDeviceMap.get(tableId);
 
-    int deviceQueryMaxCount =
-        (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE)
-            ? config.getDEVICE_NUMBER()
-                / Math.min(config.getIoTDB_TABLE_NUMBER(), config.getDEVICE_NUMBER())
-            : config.getDEVICE_NUMBER();
-    while (queryDevices.size() < Math.min(deviceQueryMaxCount, config.getQUERY_DEVICE_NUM())
-        && queryDeviceIds.size() < deviceQueryMaxCount) {
+    // Tree queries may span groups. Table queries must stay within one table.
+    if (config.getQUERY_DEVICE_NUM() > devices.size()
+        && config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE) {
+      devices = TreeDevices.ALL;
+    }
+    int target = Math.min(devices.size(), config.getQUERY_DEVICE_NUM());
+    while (queryDevices.size() < target && queryDeviceIds.size() < devices.size()) {
       // get a device belong to [first_device_index, first_device_index + device_number)
-      deviceId =
-          devices.get(queryDeviceRandom.nextInt(devices.size())) + config.getFIRST_DEVICE_INDEX();
+      deviceId = devices.get(queryDeviceRandom.nextInt(devices.size()));
       // avoid duplicate
       if (!queryDeviceIds.contains(deviceId)) {
         queryDeviceIds.add(deviceId);
@@ -317,11 +327,16 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
         Sensor sensor = sensors.get(sensorId);
         if (!typeAllow) {
           SensorType sensorType = sensor.getSensorType();
-          if (sensorType == SensorType.BOOLEAN
-              || sensorType == SensorType.TEXT
-              || sensorType == SensorType.STRING
-              || sensorType == SensorType.BLOB) {
+          if (excludedFromFilteredQuery(sensorType)) {
             continue;
+          }
+          // The SELECT list comes from the first device. Tree value filters also reference
+          // the sensors sampled for each subsequent device.
+          if (sensorType == SensorType.VARIANT
+              && (queryDevices.isEmpty()
+                  || (selection == Selection.VALUE
+                      && config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE))) {
+            selectedVariant = true;
           }
         }
         querySensors.add(sensor);
@@ -329,22 +344,44 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
       if (querySensors.size() != config.getQUERY_SENSOR_NUM()) {
         continue;
       }
+      if (queryDevices.isEmpty()) {
+        projection = querySensors;
+      }
       DeviceSchema deviceSchema =
           new DeviceSchema(deviceId, querySensors, MetaUtil.getTags(deviceId));
       queryDevices.add(deviceSchema);
     }
-    if (queryDevices.size() != Math.min(deviceQueryMaxCount, config.getQUERY_DEVICE_NUM())) {
+    if (queryDevices.size() != target) {
       LOGGER.warn("There is no suitable sensor for query, please check INSERT_DATATYPE_PROPORTION");
       throw new WorkloadException(
           "There is no suitable sensor for query, please check INSERT_DATATYPE_PROPORTION");
     }
+    if (selectedVariant) {
+      VariantQueryFilter filter =
+          selection == Selection.VALUE
+              ? VariantQueryFilter.NUMERIC
+              : VariantQueryFilter.forAggregate(config.getQUERY_AGGREGATE_FUN());
+      if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE
+          && devices.size() < config.getDEVICE_NUMBER()) {
+        devices = TreeDevices.ALL;
+      }
+      filter.select(config, queryDevices, projection, sensors, devices, querySensorRandom);
+    }
     return queryDevices;
+  }
+
+  static boolean excludedFromFilteredQuery(SensorType type) {
+    return type == SensorType.BOOLEAN
+        || type == SensorType.TEXT
+        || type == SensorType.STRING
+        || type == SensorType.BLOB;
   }
 
   private static Map<Integer, List<Integer>> initTableDeviceMap() {
     Map<Integer, List<Integer>> tableDeviceMap = new ConcurrentHashMap<>();
     try {
-      for (int deviceId = 0; deviceId < config.getDEVICE_NUMBER(); deviceId++) {
+      for (int index = 0; index < config.getDEVICE_NUMBER(); index++) {
+        int deviceId = MetaUtil.getDeviceId(index);
         int tableId =
             MetaUtil.mappingId(deviceId, config.getDEVICE_NUMBER(), config.getIoTDB_TABLE_NUMBER());
         tableDeviceMap.computeIfAbsent(tableId, k -> new ArrayList<>()).add(deviceId);

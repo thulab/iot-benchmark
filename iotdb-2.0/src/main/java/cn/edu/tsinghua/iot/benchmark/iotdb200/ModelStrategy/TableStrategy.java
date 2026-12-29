@@ -100,47 +100,7 @@ public class TableStrategy extends IoTDBModelStrategy {
         tables
             .computeIfAbsent(
                 dbConfig.getDB_NAME() + "_" + deviceSchema.getGroup(), k -> new HashMap<>())
-            .computeIfAbsent(
-                deviceSchema.getTable(),
-                k -> {
-                  StringBuilder builder = new StringBuilder();
-                  builder
-                      .append("create table if not exists ")
-                      .append(deviceSchema.getTable())
-                      .append("(");
-                  // 0.Add time column if customized
-                  String timeColumn = config.getTABLE_TIME_COLUMN();
-                  if (!"time".equals(timeColumn)) {
-                    builder.append(timeColumn).append(" TIMESTAMP TIME, ");
-                  }
-                  // 1.Generate SQL for registering table
-                  for (int i = 0; i < deviceSchema.getSensors().size(); i++) {
-                    if (i != 0) builder.append(", ");
-                    builder
-                        .append(deviceSchema.getSensors().get(i).getName())
-                        .append(" ")
-                        .append(deviceSchema.getSensors().get(i).getSensorType())
-                        .append(" ")
-                        .append(deviceSchema.getSensors().get(i).getColumnCategory());
-                  }
-                  builder
-                      .append(", device_id")
-                      .append(" ")
-                      .append(SensorType.STRING)
-                      .append(" ")
-                      .append(ColumnCategory.TAG);
-                  for (String key : deviceSchema.getTags().keySet()) {
-                    builder
-                        .append(", ")
-                        .append(key)
-                        .append(" ")
-                        .append(SensorType.STRING)
-                        .append(" ")
-                        .append(ColumnCategory.TAG);
-                  }
-                  builder.append(")");
-                  return builder.toString();
-                });
+            .computeIfAbsent(deviceSchema.getTable(), k -> createTableSql(deviceSchema));
       }
 
       // 2.Registration table
@@ -169,6 +129,44 @@ public class TableStrategy extends IoTDBModelStrategy {
     } catch (Exception e) {
       handleRegisterException(e);
     }
+  }
+
+  public static String createTableSql(DeviceSchema deviceSchema) {
+    StringBuilder builder = new StringBuilder();
+    builder.append("create table if not exists ").append(deviceSchema.getTable()).append("(");
+    // 0.Add time column if customized
+    String timeColumn = config.getTABLE_TIME_COLUMN();
+    if (!"time".equals(timeColumn)) {
+      builder.append(timeColumn).append(" TIMESTAMP TIME, ");
+    }
+    // 1.Generate SQL for registering table
+    List<Sensor> fields = deviceSchema.getSensors();
+    for (int i = 0; i < fields.size(); i++) {
+      if (i != 0) builder.append(", ");
+      builder
+          .append(fields.get(i).getName())
+          .append(" ")
+          .append(fields.get(i).getSensorType())
+          .append(" ")
+          .append(fields.get(i).getColumnCategory());
+    }
+    builder
+        .append(", device_id")
+        .append(" ")
+        .append(SensorType.STRING)
+        .append(" ")
+        .append(ColumnCategory.TAG);
+    for (String key : deviceSchema.getTags().keySet()) {
+      builder
+          .append(", ")
+          .append(key)
+          .append(" ")
+          .append(SensorType.STRING)
+          .append(" ")
+          .append(ColumnCategory.TAG);
+    }
+    builder.append(")");
+    return builder.toString();
   }
 
   // region select

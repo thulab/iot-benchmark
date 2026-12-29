@@ -19,11 +19,31 @@
 
 package cn.edu.tsinghua.iot.benchmark.utils;
 
+import cn.edu.tsinghua.iot.benchmark.conf.Constants;
+import cn.edu.tsinghua.iot.benchmark.exception.WorkloadException;
+
 import java.util.HashMap;
 import java.util.Map;
 
 public class CommonAlgorithms {
   private CommonAlgorithms() {}
+
+  /** Assigns a device to a table or a table to a database without loading the config singleton. */
+  public static int mappingId(
+      int objectId, int objectNumber, int allocatingObjectNumber, String strategy)
+      throws WorkloadException {
+    switch (strategy) {
+      case Constants.MOD_SG_ASSIGN_MODE:
+        return objectId % allocatingObjectNumber;
+      case Constants.HASH_SG_ASSIGN_MODE:
+        return String.valueOf(objectId).hashCode() % allocatingObjectNumber;
+      case Constants.DIV_SG_ASSIGN_MODE:
+        int itemPerObject = objectNumber / allocatingObjectNumber;
+        return itemPerObject == 0 ? objectId : (objectId / itemPerObject) % allocatingObjectNumber;
+      default:
+        throw new WorkloadException("Unsupported SG_STRATEGY: " + strategy);
+    }
+  }
 
   /**
    * Distribute devices to clients as balance as possible. For example, 100 devices, 8 clients, the

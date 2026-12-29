@@ -118,6 +118,15 @@ public class TreeSessionManager extends SessionManager {
     }
   }
 
+  void insertTablets(Map<String, Tablet> tablets)
+      throws IoTDBConnectionException, StatementExecutionException {
+    if (config.isVECTOR()) {
+      session.insertAlignedTablets(tablets);
+    } else {
+      session.insertTablets(tablets);
+    }
+  }
+
   @Override
   public void open() {}
 

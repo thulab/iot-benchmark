@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iot.benchmark.conf;
 
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.mode.enums.BenchmarkMode;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBSwitch;
@@ -36,6 +37,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.stream.Collectors;
@@ -219,6 +221,9 @@ public class ConfigDescriptor {
         config.setINSERT_DATATYPE_PROPORTION(
             properties.getProperty(
                 "INSERT_DATATYPE_PROPORTION", config.getINSERT_DATATYPE_PROPORTION()));
+        config.setVARIANT_DATATYPE_PROPORTION(
+            properties.getProperty(
+                "VARIANT_DATATYPE_PROPORTION", config.getVARIANT_DATATYPE_PROPORTION()));
         config.setCOMPRESSOR(properties.getProperty("COMPRESSOR", config.getCOMPRESSOR()));
         config.setENCODING_BOOLEAN(
             properties.getProperty("ENCODING_BOOLEAN", config.getENCODING_BOOLEAN()));
@@ -636,36 +641,23 @@ public class ConfigDescriptor {
     }
   }
 
-  /** for table model */
   private void loadAndConvertAggregateFunction(Properties properties) {
-    String aggFun = properties.getProperty("QUERY_AGGREGATE_FUN", config.getQUERY_AGGREGATE_FUN());
+    String aggFun =
+        properties.getProperty("QUERY_AGGREGATE_FUN", config.getQUERY_AGGREGATE_FUN()).trim();
     if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE) {
-      switch (aggFun) {
-        case Constants.MAX_TIME:
-          config.setQUERY_AGGREGATE_FUN(Constants.LAST_BY);
-          break;
-        case Constants.MIN_TIME:
-          config.setQUERY_AGGREGATE_FUN(Constants.FIRST_BY);
-          break;
-        case Constants.MAX_VALUE:
-          config.setQUERY_AGGREGATE_FUN(Constants.MAX_AGG);
-          break;
-        case Constants.MIN_VALUE:
-          config.setQUERY_AGGREGATE_FUN(Constants.MIN_AGG);
-          break;
-        case Constants.FIRST_VALUE:
-          config.setQUERY_AGGREGATE_FUN(Constants.FIRST);
-          break;
-        case Constants.LAST_VALUE:
-          config.setQUERY_AGGREGATE_FUN(Constants.LAST);
-          break;
-        case Constants.TIME_DURATION:
-          config.setQUERY_AGGREGATE_FUN(Constants.TIME_DURATION);
-          break;
-      }
-    } else {
-      config.setQUERY_AGGREGATE_FUN(aggFun);
+      aggFun =
+          switch (aggFun.toLowerCase(Locale.ROOT)) {
+            case Constants.MAX_TIME -> Constants.LAST_BY;
+            case Constants.MIN_TIME -> Constants.FIRST_BY;
+            case Constants.MAX_VALUE -> Constants.MAX_AGG;
+            case Constants.MIN_VALUE -> Constants.MIN_AGG;
+            case Constants.FIRST_VALUE -> Constants.FIRST;
+            case Constants.LAST_VALUE -> Constants.LAST;
+            case Constants.COUNT -> Constants.COUNT;
+            default -> aggFun;
+          };
     }
+    config.setQUERY_AGGREGATE_FUN(aggFun);
   }
 
   /** Check validation of config */
@@ -766,7 +758,7 @@ public class ConfigDescriptor {
       LOGGER.error("TIME_DURATION not yet supported !");
       result = false;
     }
-    result &= checkInsertDataTypeProportion();
+    result &= checkInsertDataTypeProportion(config);
     result &= checkOperationProportion();
     if (config.getSCHEMA_CLIENT_NUMBER() == 0 || config.getDATA_CLIENT_NUMBER() == 0) {
       LOGGER.error("Client number can't be zero");
@@ -968,7 +960,8 @@ public class ConfigDescriptor {
     }
     if (dbType == DBType.IoTDB
         && config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE
-        && config.getDbConfig().getDB_SWITCH().getInsertMode() != INSERT_USE_SESSION_RECORDS) {
+        && config.getDbConfig().getDB_SWITCH().getInsertMode() != INSERT_USE_SESSION_RECORDS
+        && config.getDbConfig().getDB_SWITCH() != DBSwitch.DB_IOT_200_SESSION_BY_TABLET) {
       LOGGER.error("The combination of DEVICE_NUM_PER_WRITE and insert-mode is not supported");
       return false;
     }
@@ -1066,23 +1059,64 @@ public class ConfigDescriptor {
     return result;
   }
 
-  // Only iotdb supports STRING BLOB TIMESTAMP DATE
-  protected boolean checkInsertDataTypeProportion() {
+  static boolean checkInsertDataTypeProportion(Config config) {
+    double[] weights;
+    double[] variantWeights;
+    try {
+      weights =
+          Config.parseWeights(
+              "INSERT_DATATYPE_PROPORTION",
+              config.getINSERT_DATATYPE_PROPORTION(),
+              config.getTypeNumber());
+      variantWeights = config.getVariantWeights();
+    } catch (IllegalArgumentException e) {
+      LOGGER.error(e.getMessage());
+      return false;
+    }
     DBType dbType = config.getDbConfig().getDB_SWITCH().getType();
-    String[] splits = config.getINSERT_DATATYPE_PROPORTION().split(":");
     if (dbType != DBType.IoTDB && dbType != DBType.DoubleIoTDB && dbType != DBType.DolphinDB) {
-      // When not iotdb/dolphindb, the last four digits of the data ratio must be 0
-      for (int i = config.getTypeNumber() - 4; i < splits.length; i++) {
-        if (!splits[i].equals("0")) {
-          LOGGER.warn("INSERT_DATATYPE_PROPORTION error, this database do not support those type.");
+      for (int i = SensorType.BLOB.ordinal(); i < weights.length; i++) {
+        if (weights[i] > 0) {
+          LOGGER.error(
+              "INSERT_DATATYPE_PROPORTION: {} does not support {}", dbType, SensorType.getType(i));
           return false;
         }
       }
     }
+    if (weights[SensorType.VARIANT.ordinal()] > 0) {
+      if (config.getBENCHMARK_WORK_MODE() != BenchmarkMode.TEST_WITH_DEFAULT_PATH
+          || !supportsVariant(config.getIoTDB_DIALECT_MODE(), config.getDbConfig().getDB_SWITCH())
+          || (config.isIS_DOUBLE_WRITE()
+              && !supportsVariant(
+                  config.getIoTDB_DIALECT_MODE(), config.getANOTHER_DBConfig().getDB_SWITCH()))) {
+        LOGGER.error(
+            "VARIANT requires testWithDefaultPath and IoTDB-200 Session writes (table model: SESSION_BY_TABLET only)");
+        return false;
+      }
+      if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE) {
+        if (config.isTEMPLATE()) {
+          LOGGER.error("VARIANT requires TEMPLATE=false in the tree model");
+          return false;
+        }
+        if (variantWeights[SensorType.OBJECT.ordinal()] > 0) {
+          LOGGER.error("The tree model does not support OBJECT in VARIANT_DATATYPE_PROPORTION");
+          return false;
+        }
+      }
+      LOGGER.info("VARIANT_DATATYPE_PROPORTION={}", config.getVARIANT_DATATYPE_PROPORTION());
+    }
     LOGGER.info(
-        "Init SensorTypes: BOOLEAN:INT32:INT64:FLOAT:DOUBLE:TEXT:STRING:BLOB:TIMESTAMP:DATE:OBJECT= {}",
+        "Init SensorTypes: {} = {}",
+        Arrays.toString(SensorType.values()),
         config.getINSERT_DATATYPE_PROPORTION());
     return true;
+  }
+
+  private static boolean supportsVariant(SQLDialect dialect, DBSwitch dbSwitch) {
+    return dbSwitch == DBSwitch.DB_IOT_200_SESSION_BY_TABLET
+        || (dialect == SQLDialect.TREE
+            && (dbSwitch == DBSwitch.DB_IOT_200_SESSION_BY_RECORD
+                || dbSwitch == DBSwitch.DB_IOT_200_SESSION_BY_RECORDS));
   }
 
   /**

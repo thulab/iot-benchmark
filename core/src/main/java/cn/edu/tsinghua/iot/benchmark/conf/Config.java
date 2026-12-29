@@ -25,6 +25,7 @@ import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
 import cn.edu.tsinghua.iot.benchmark.function.FunctionParam;
 import cn.edu.tsinghua.iot.benchmark.function.FunctionXml;
 import cn.edu.tsinghua.iot.benchmark.mode.enums.BenchmarkMode;
+import cn.edu.tsinghua.iot.benchmark.schema.VariantColumn;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBSwitch;
 import cn.edu.tsinghua.iot.benchmark.workload.enums.OutOfOrderMode;
@@ -44,7 +45,7 @@ public class Config {
   private static final Logger LOGGER = LoggerFactory.getLogger(Config.class);
 
   /** The total number of data types supported by the benchmark */
-  private final int typeNumber = 11;
+  private final int typeNumber = SensorType.values().length;
 
   // 初始化
   // 初始化：清理数据
@@ -152,11 +153,13 @@ public class Config {
   /** The length of double */
   private int DOUBLE_LENGTH = 2;
 
-  /**
-   * 插入数据的比例 Data Type, D1:D2:D3:D4:D5:D6:D7:D8:D9:D9:D10 D1: BOOLEAN D2: INT32 D3: INT64 D4: FLOAT
-   * D5: DOUBLE D6:TEXT D7: STRING D8: BLOB D9: TIMESTAMP D10: DATE D11: OBJECT
-   */
-  private String INSERT_DATATYPE_PROPORTION = "1:1:1:1:1:1:0:0:0:0:0";
+  /** Column weights in SensorType order. The last (VARIANT) weight is optional. */
+  private String INSERT_DATATYPE_PROPORTION = "1:1:1:1:1:1:0:0:0:0:0:0";
+
+  /** Device weights for the concrete types of each VARIANT column. */
+  private String VARIANT_DATATYPE_PROPORTION = "1:1:1:1:1:1:0:0:0:0:0";
+
+  private Map<String, VariantColumn> variantColumns = Collections.emptyMap();
 
   /** The compress of data */
   private String COMPRESSOR = "LZ4";
@@ -671,52 +674,67 @@ public class Config {
     }
   }
 
-  /** According to the number of sensors, initialize the sensor number */
-  void initSensorCodes() {
-    double[] probabilities = generateProbabilities(typeNumber);
-    if (probabilities.length == 0) {
-      return;
+  /** Build the shared field definitions and device-specific VARIANT assignments. */
+  public void initSensorCodes() {
+    double[] weights =
+        parseWeights("INSERT_DATATYPE_PROPORTION", INSERT_DATATYPE_PROPORTION, typeNumber);
+    double total = 0;
+    for (double weight : weights) {
+      total += weight;
     }
-    for (int sensorIndex = 0; sensorIndex < SENSOR_NUMBER; sensorIndex++) {
-      double sensorPosition = (sensorIndex + 1) * 1.0 / SENSOR_NUMBER;
-      int i;
-      for (i = 1; i <= typeNumber; i++) {
-        if (sensorPosition > probabilities[i - 1] && sensorPosition <= probabilities[i]) {
-          break;
-        }
+    int type = 0;
+    double cumulative = weights[0];
+    SENSORS = new ArrayList<>(SENSOR_NUMBER);
+    for (int i = 0; i < SENSOR_NUMBER; i++) {
+      double position = (i + 1.0) / SENSOR_NUMBER;
+      while (type < weights.length - 1 && position > cumulative / total) {
+        cumulative += weights[++type];
       }
-      Sensor sensor = new Sensor(SENSOR_NAME_PREFIX + sensorIndex, SensorType.getType(i - 1));
-      SENSORS.add(sensor);
+      SENSORS.add(new Sensor(SENSOR_NAME_PREFIX + i, SensorType.getType(type)));
+    }
+    if (weights[SensorType.VARIANT.ordinal()] > 0) {
+      variantColumns = VariantColumn.create(this, getVariantWeights());
+    } else {
+      variantColumns = Collections.emptyMap();
     }
   }
 
-  /** Generate Probabilities according to proportion(e.g. 1:1:1:1:1:1:0:0:0:0:0) */
-  private double[] generateProbabilities(int typeNumber) {
-    // Probabilities for Types
-    double[] probabilities = new double[typeNumber + 1];
-    // Origin proportion array
-    double[] proportions = new double[typeNumber];
-
-    String[] split = INSERT_DATATYPE_PROPORTION.split(":");
-    if (split.length != typeNumber) {
-      LOGGER.error("INSERT_DATATYPE_PROPORTION error, please check this parameter.");
-      return new double[0];
+  /** Missing trailing weights are zero, including the VARIANT slot in old configurations. */
+  static double[] parseWeights(String key, String value, int size) {
+    String[] tokens = value.split(":", -1);
+    if (tokens.length > size) {
+      throw new IllegalArgumentException(key + " accepts at most " + size + " weights");
     }
+    double[] weights = new double[size];
     double sum = 0;
-    for (int i = 0; i < typeNumber; i++) {
-      if (i != 0) {
-        proportions[i] += proportions[i - 1];
+    for (int i = 0; i < tokens.length; i++) {
+      try {
+        weights[i] = Double.parseDouble(tokens[i]);
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException(key + " has an invalid weight at position " + (i + 1));
       }
-      proportions[i] += Double.parseDouble(split[i]);
-      sum += Double.parseDouble(split[i]);
+      if (weights[i] < 0 || !Double.isFinite(weights[i])) {
+        throw new IllegalArgumentException(key + " requires finite non-negative weights");
+      }
+      sum += weights[i];
     }
-    if (sum == 0) {
-      return probabilities;
+    if (sum == 0 || !Double.isFinite(sum)) {
+      throw new IllegalArgumentException(key + " requires a positive finite sum");
     }
-    for (int i = 1; i <= typeNumber; i++) {
-      probabilities[i] = proportions[i - 1] / sum;
-    }
-    return probabilities;
+    return weights;
+  }
+
+  double[] getVariantWeights() {
+    return parseWeights(
+        "VARIANT_DATATYPE_PROPORTION", VARIANT_DATATYPE_PROPORTION, SensorType.VARIANT.ordinal());
+  }
+
+  public VariantColumn getVariantColumn(String name) {
+    return variantColumns.get(name);
+  }
+
+  public boolean hasVariant() {
+    return !variantColumns.isEmpty();
   }
 
   public int getTypeNumber() {
@@ -930,6 +948,14 @@ public class Config {
 
   public void setINSERT_DATATYPE_PROPORTION(String INSERT_DATATYPE_PROPORTION) {
     this.INSERT_DATATYPE_PROPORTION = INSERT_DATATYPE_PROPORTION;
+  }
+
+  public String getVARIANT_DATATYPE_PROPORTION() {
+    return VARIANT_DATATYPE_PROPORTION;
+  }
+
+  public void setVARIANT_DATATYPE_PROPORTION(String proportion) {
+    this.VARIANT_DATATYPE_PROPORTION = proportion;
   }
 
   public String getCOMPRESSOR() {
@@ -2049,6 +2075,9 @@ public class Config {
         + "\nINSERT_DATATYPE_PROPORTION='"
         + INSERT_DATATYPE_PROPORTION
         + '\''
+        + "\nVARIANT_DATATYPE_PROPORTION='"
+        + VARIANT_DATATYPE_PROPORTION
+        + '\''
         + "\nDEVICE_NUMBER="
         + DEVICE_NUMBER
         + "\nREAL_INSERT_RATE="
@@ -2159,6 +2188,10 @@ public class Config {
         "Data Amount", "INTERVAL_BETWEEN_WRITE_BATCH", this.INTERVAL_BETWEEN_WRITE_BATCH);
     configProperties.addProperty(
         "Data Amount", "INSERT_DATATYPE_PROPORTION", this.INSERT_DATATYPE_PROPORTION);
+    if (hasVariant()) {
+      configProperties.addProperty(
+          "Data Amount", "VARIANT_DATATYPE_PROPORTION", VARIANT_DATATYPE_PROPORTION);
+    }
     configProperties.addProperty(
         "Data Amount",
         "ENCODINGS",

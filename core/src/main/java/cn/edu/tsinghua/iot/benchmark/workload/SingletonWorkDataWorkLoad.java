@@ -24,6 +24,7 @@ import cn.edu.tsinghua.iot.benchmark.entity.Batch.IBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.Batch.MultiDeviceBatch;
 import cn.edu.tsinghua.iot.benchmark.entity.Record;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
 import cn.edu.tsinghua.iot.benchmark.exception.WorkloadException;
 import cn.edu.tsinghua.iot.benchmark.schema.MetaUtil;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
@@ -51,6 +52,10 @@ public class SingletonWorkDataWorkLoad extends GenerateDataWorkLoad {
   private SingletonWorkDataWorkLoad() {
     if (config.isIS_OUT_OF_ORDER()) {
       long startIndex = (long) (config.getLOOP() * config.getOUT_OF_ORDER_RATIO());
+      // Stay on a device batch boundary so an offset cannot straddle two tables.
+      if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE) {
+        startIndex -= startIndex % config.getDEVICE_NUM_PER_WRITE();
+      }
       this.insertLoop.set(startIndex);
       this.insertStartIndex = startIndex;
     } else {
@@ -79,8 +84,11 @@ public class SingletonWorkDataWorkLoad extends GenerateDataWorkLoad {
     } else {
       batch = new MultiDeviceBatch(config.getDEVICE_NUM_PER_WRITE());
     }
+    // Reserve a whole batch at once: interleaved callers must not pick the same device twice
+    // for insertTablets or mix rows from different tables in a relational Tablet.
+    long first = insertLoop.getAndAdd(config.getDEVICE_NUM_PER_WRITE());
     for (int i = 0; i < config.getDEVICE_NUM_PER_WRITE(); i++) {
-      long curLoop = insertLoop.getAndIncrement();
+      long curLoop = first + i;
       // create schema of batch
       List<Sensor> sensors = new ArrayList<>();
       if (config.isIS_SENSOR_TS_ALIGNMENT()) {
@@ -93,11 +101,9 @@ public class SingletonWorkDataWorkLoad extends GenerateDataWorkLoad {
         batch.setColIndex(sensorId);
         sensors.add(SENSORS.get(sensorId));
       }
-      DeviceSchema deviceSchema =
-          new DeviceSchema(
-              MetaUtil.getDeviceId(deviceIds.get((int) (curLoop % config.getDEVICE_NUMBER()))),
-              sensors,
-              MetaUtil.getTags(deviceIds.get((int) (curLoop % config.getDEVICE_NUMBER()))));
+      int deviceId =
+          MetaUtil.getDeviceId(deviceIds.get((int) (curLoop % config.getDEVICE_NUMBER())));
+      DeviceSchema deviceSchema = new DeviceSchema(deviceId, sensors, MetaUtil.getTags(deviceId));
       // create data of batch
       List<Record> records = new ArrayList<>();
       // Sometimes the current time is used as the timestamp of records, considering the requirement
