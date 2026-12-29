@@ -946,24 +946,32 @@ public class ConfigDescriptor {
   static boolean checkWorkloadSizes(Config config) {
     boolean checkQueries =
         config.getBENCHMARK_WORK_MODE() == BenchmarkMode.TEST_WITH_DEFAULT_PATH
-            && config.getDbConfig().getDB_SWITCH().getType() == DBType.IoTDB
             && config.hasQuery();
-    Map<Integer, Integer> tableSizes = Map.of();
-    if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE
-        && (config.getDEVICE_NUM_PER_WRITE() > 1 || checkQueries)) {
-      try {
+    try {
+      if (checkQueries) {
+        config.checkQuerySchemaParams();
+      }
+      Map<Integer, Integer> tableSizes = Map.of();
+      if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE
+          && config.getDEVICE_NUM_PER_WRITE() > 1) {
         tableSizes = CommonAlgorithms.devicesPerTable(config);
-      } catch (WorkloadException e) {
-        LOGGER.error(e.getMessage());
+      }
+      if (!checkDeviceNumPerWrite(config, tableSizes)) {
         return false;
       }
+      if (checkQueries && config.getDbConfig().getDB_SWITCH().getType() == DBType.IoTDB) {
+        return checkQueryFeasibility(config, tableSizes);
+      }
+      return true;
+    } catch (WorkloadException e) {
+      LOGGER.error(e.getMessage());
+      return false;
     }
-    return checkDeviceNumPerWrite(config, tableSizes)
-        && (!checkQueries || checkQueryFeasibility(config, tableSizes));
   }
 
   /** Necessary conditions only. No device/column combinations are searched at startup. */
-  private static boolean checkQueryFeasibility(Config config, Map<Integer, Integer> tableSizes) {
+  private static boolean checkQueryFeasibility(Config config, Map<Integer, Integer> tableSizes)
+      throws WorkloadException {
     String[] weights = config.getOPERATION_PROPORTION().split(":");
     List<Operation> operations = Operation.getNormalOperation();
     EnumSet<VariantQueryFilter> checked = EnumSet.noneOf(VariantQueryFilter.class);
@@ -986,21 +994,28 @@ public class ConfigDescriptor {
         }
       }
       int required = config.getQUERY_SENSOR_NUM();
-      if (ordinary >= required) {
-        continue;
+      if (ordinary + variants >= required) {
+        if (ordinary >= required || !filter.requiresDeviceTypes()) {
+          continue;
+        }
+        if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE && tableSizes.isEmpty()) {
+          tableSizes = CommonAlgorithms.devicesPerTable(config);
+        }
+        if (hasCompatibleDevices(config, tableSizes, filter)) {
+          continue;
+        }
       }
-      if (ordinary + variants < required || !hasCompatibleDevices(config, tableSizes, filter)) {
-        LOGGER.error(
-            "{} cannot select QUERY_SENSOR_NUM={} columns for QUERY_DEVICE_NUM={} devices "
-                + "with QUERY_AGGREGATE_FUN={}. Only {} ordinary columns qualify. Check "
-                + "INSERT_DATATYPE_PROPORTION and VARIANT_DATATYPE_PROPORTION.",
-            op,
-            required,
-            config.getQUERY_DEVICE_NUM(),
-            config.getQUERY_AGGREGATE_FUN(),
-            ordinary);
-        return false;
-      }
+      LOGGER.error(
+          "{} cannot select QUERY_SENSOR_NUM={} columns for QUERY_DEVICE_NUM={} devices "
+              + "with QUERY_AGGREGATE_FUN={}. {} ordinary columns qualify and {} VARIANT columns are configured. "
+              + "Check INSERT_DATATYPE_PROPORTION and VARIANT_DATATYPE_PROPORTION.",
+          op,
+          required,
+          config.getQUERY_DEVICE_NUM(),
+          config.getQUERY_AGGREGATE_FUN(),
+          ordinary,
+          variants);
+      return false;
     }
     return true;
   }

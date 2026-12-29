@@ -53,6 +53,76 @@ public class VariantConfigTest extends BenchmarkTestBase {
   }
 
   @Test
+  public void validateQueryDimensionsForRawAndFilteredReadsOnlyWhenEnabled() {
+    Config config = config(SQLDialect.TREE);
+    config.setQUERY_DEVICE_NUM(30);
+    config.setQUERY_SENSOR_NUM(6);
+    config.setOPERATION_PROPORTION("1");
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+
+    for (String ops : List.of("1:0:1", "0:0:0:1", "0:0:0:0:1")) {
+      config.setOPERATION_PROPORTION(ops);
+      config.setINSERT_DATATYPE_PROPORTION("0:1");
+      config.setQUERY_SENSOR_NUM(4);
+      for (int invalid : new int[] {-1, 0, 30}) {
+        config.setQUERY_DEVICE_NUM(invalid);
+        assertFalse(ConfigDescriptor.checkWorkloadSizes(config));
+      }
+      config.setQUERY_DEVICE_NUM(20);
+      for (int invalid : new int[] {-1, 0, 6}) {
+        config.setQUERY_SENSOR_NUM(invalid);
+        assertFalse(ConfigDescriptor.checkWorkloadSizes(config));
+      }
+      config.setQUERY_SENSOR_NUM(4);
+      assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+    }
+  }
+
+  @Test
+  public void nonCountAggregatesFilterOrdinaryFieldsButAcceptAnyVariantType() {
+    for (SQLDialect dialect : List.of(SQLDialect.TREE, SQLDialect.TABLE)) {
+      Config config = config(dialect);
+      config.setQUERY_DEVICE_NUM(20);
+      config.setQUERY_SENSOR_NUM(2);
+      config.setVARIANT_DATATYPE_PROPORTION("1:0:0:0:0:1");
+      for (String ops : List.of("1:0:0:0:1", "0:0:0:0:0:0:0:1", "0:0:0:0:0:0:0:0:0:0:0:1")) {
+        config.setOPERATION_PROPORTION(ops);
+        for (String function :
+            List.of(
+                "first",
+                "last",
+                "first_value",
+                "last_value",
+                "first_by",
+                "last_by",
+                "min_time",
+                "max_time",
+                "time_duration",
+                "mode")) {
+          config.setQUERY_AGGREGATE_FUN(function);
+          config.setINSERT_DATATYPE_PROPORTION("0:0:0:0:0:1");
+          assertFalse(function, ConfigDescriptor.checkWorkloadSizes(config));
+          // One usable INT32 and one VARIANT suffice, even across different concrete types.
+          config.setINSERT_DATATYPE_PROPORTION("1:1:0:0:0:0:1:0:0:0:0:1");
+          assertTrue(function, ConfigDescriptor.checkWorkloadSizes(config));
+          config.setQUERY_SENSOR_NUM(3);
+          assertFalse(function, ConfigDescriptor.checkWorkloadSizes(config));
+          config.setQUERY_SENSOR_NUM(2);
+        }
+        config.setINSERT_DATATYPE_PROPORTION("0:0:0:0:0:1");
+        config.setQUERY_AGGREGATE_FUN("count");
+        assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+      }
+      config.setQUERY_AGGREGATE_FUN("last_value");
+      config.setOPERATION_PROPORTION("0:1:1:0:0:0:0:0:1:1");
+      assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+      config.setQUERY_AGGREGATE_FUN("approx_count_distinct");
+      config.setOPERATION_PROPORTION("0:0:0:0:0:0:0:1");
+      assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+    }
+  }
+
+  @Test
   public void validateOnlyEnabledOperationsAndCombineNumericQuotas() {
     Config config = config(SQLDialect.TREE);
     config.setINSERT_DATATYPE_PROPORTION("0:0:0:0:0:0:0:0:0:0:0:1");

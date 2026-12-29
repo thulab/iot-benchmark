@@ -40,7 +40,10 @@ import java.util.Set;
 
 /** Column eligibility shared by startup checks, the initial draw and VARIANT fallback. */
 public enum VariantQueryFilter {
+  /** All fields, including ordinary text and boolean fields. */
   ANY,
+  /** Ordinary fields are filtered, but every VARIANT field qualifies regardless of its values. */
+  ANY_VARIANT,
   VALUE,
   NUMERIC,
   ORDERABLE;
@@ -52,19 +55,26 @@ public enum VariantQueryFilter {
     return switch (operation) {
       case VALUE_RANGE_QUERY, VALUE_RANGE_QUERY_ORDER_BY_TIME_DESC -> VALUE;
       case AGG_VALUE_QUERY, AGG_RANGE_VALUE_QUERY ->
-          forAggregate(function) == NUMERIC ? NUMERIC : VALUE;
+          forAggregate(operation, function) == NUMERIC ? NUMERIC : VALUE;
       case AGG_RANGE_QUERY, GROUP_BY_QUERY, GROUP_BY_QUERY_ORDER_BY_TIME_DESC ->
-          forAggregate(function);
+          forAggregate(operation, function);
       default -> ANY;
     };
   }
 
-  private static VariantQueryFilter forAggregate(String function) {
+  static boolean isCountAggregate(Operation operation, String function) {
     String name = function.toLowerCase(Locale.ROOT);
-    if (name.startsWith("count")) {
+    return switch (operation) {
+      case GROUP_BY_QUERY, GROUP_BY_QUERY_ORDER_BY_TIME_DESC -> name.contains("count");
+      default -> name.startsWith("count");
+    };
+  }
+
+  private static VariantQueryFilter forAggregate(Operation operation, String function) {
+    if (isCountAggregate(operation, function)) {
       return ANY;
     }
-    return switch (name) {
+    return switch (function.toLowerCase(Locale.ROOT)) {
       case "first",
               "last",
               "first_value",
@@ -75,17 +85,24 @@ public enum VariantQueryFilter {
               "max_time",
               "time_duration",
               "mode" ->
-          ANY;
+          ANY_VARIANT;
       case "min", "max", "min_value", "max_value" -> ORDERABLE;
       default -> NUMERIC;
     };
   }
 
+  public boolean requiresDeviceTypes() {
+    return this != ANY && this != ANY_VARIANT;
+  }
+
   public boolean allowsOrdinary(SensorType type) {
+    if (this == ANY) {
+      return true;
+    }
     return switch (type) {
       case INT32, INT64, FLOAT, DOUBLE -> true;
       case DATE, TIMESTAMP -> this != NUMERIC;
-      case OBJECT -> this == ANY;
+      case OBJECT -> this == ANY_VARIANT;
       default -> false;
     };
   }
@@ -140,7 +157,7 @@ public enum VariantQueryFilter {
       List<Integer> pool,
       Random random)
       throws WorkloadException {
-    if (this == ANY) {
+    if (!requiresDeviceTypes()) {
       return;
     }
     // A successful first draw requires neither a scan of the other fields nor resampling.

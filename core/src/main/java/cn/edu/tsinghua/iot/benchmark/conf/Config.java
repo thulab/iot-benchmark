@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iot.benchmark.conf;
 import cn.edu.tsinghua.iot.benchmark.entity.Sensor;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
+import cn.edu.tsinghua.iot.benchmark.exception.WorkloadException;
 import cn.edu.tsinghua.iot.benchmark.function.FunctionParam;
 import cn.edu.tsinghua.iot.benchmark.function.FunctionXml;
 import cn.edu.tsinghua.iot.benchmark.mode.enums.BenchmarkMode;
@@ -2327,6 +2328,24 @@ public class Config {
     configProperties.addProperty(
         "Extern Param", "READ_OPERATION_TIMEOUT_MS", this.READ_OPERATION_TIMEOUT_MS);
     return configProperties;
+  }
+
+  /** The same bounds apply at startup and when generating a query directly. */
+  public void checkQuerySchemaParams() throws WorkloadException {
+    if (QUERY_DEVICE_NUM < 1 || QUERY_DEVICE_NUM > DEVICE_NUMBER) {
+      throw new WorkloadException(
+          "QUERY_DEVICE_NUM="
+              + QUERY_DEVICE_NUM
+              + " must be between 1 and DEVICE_NUMBER="
+              + DEVICE_NUMBER);
+    }
+    if (QUERY_SENSOR_NUM < 1 || QUERY_SENSOR_NUM > SENSOR_NUMBER) {
+      throw new WorkloadException(
+          "QUERY_SENSOR_NUM="
+              + QUERY_SENSOR_NUM
+              + " must be between 1 and SENSOR_NUMBER="
+              + SENSOR_NUMBER);
+    }
   }
 
   public boolean hasWrite() {

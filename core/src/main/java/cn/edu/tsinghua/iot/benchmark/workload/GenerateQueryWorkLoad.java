@@ -123,9 +123,14 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
     if (!fixedSql) {
       return getQueryDeviceSchemaList(selection);
     }
-    // Fixed numeric aggregates must never reuse a value-range query containing DATE or TIMESTAMP.
+    // Share a fixed selection only when the same ordinary fields are eligible.
     if (selection == Selection.AGGREGATE && !config.hasVariant()) {
-      selection = valueAggregateSelection();
+      selection =
+          switch (aggregateFilter(Operation.AGG_RANGE_QUERY)) {
+            case NUMERIC -> Selection.NUMERIC_VALUE;
+            case ANY_VARIANT -> Selection.AGGREGATE;
+            default -> Selection.VALUE;
+          };
     }
     if (selection.cached == null) {
       synchronized (selection) {
@@ -198,7 +203,9 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
   @Override
   public AggRangeQuery getAggRangeQuery() throws WorkloadException {
     List<DeviceSchema> queryDevices =
-        getAggregateDevices(config.getQUERY_AGGREGATE_FUN().startsWith("count"));
+        getAggregateDevices(
+            VariantQueryFilter.isCountAggregate(
+                Operation.AGG_RANGE_QUERY, config.getQUERY_AGGREGATE_FUN()));
     long startTimestamp = getQueryStartTimestamp(Operation.AGG_RANGE_QUERY);
     long endTimestamp = startTimestamp + config.getQUERY_INTERVAL();
     return new AggRangeQuery(
@@ -229,10 +236,9 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
 
   @Override
   public GroupByQuery getGroupByQuery() throws WorkloadException {
-    boolean typeAllow = false;
-    if (config.getQUERY_AGGREGATE_FUN().contains("count")) {
-      typeAllow = true;
-    }
+    boolean typeAllow =
+        VariantQueryFilter.isCountAggregate(
+            Operation.GROUP_BY_QUERY, config.getQUERY_AGGREGATE_FUN());
     if (config.getDbConfig().getDB_SWITCH() == DBSwitch.DB_INFLUX_2
         || (config.isIS_DOUBLE_WRITE()
             && config.getANOTHER_DBConfig().getDB_SWITCH() == DBSwitch.DB_INFLUX_2)) {
@@ -300,7 +306,7 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
   /** Sample the original query first. Resolve types only for VARIANT fields used in the SQL. */
   private List<DeviceSchema> getQueryDeviceSchemaList(Selection selection)
       throws WorkloadException {
-    checkQuerySchemaParams();
+    config.checkQuerySchemaParams();
     VariantQueryFilter filter =
         switch (selection) {
           case ALL -> VariantQueryFilter.ANY;
@@ -377,7 +383,7 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
       throw new WorkloadException(
           "There is no suitable sensor for query, please check INSERT_DATATYPE_PROPORTION");
     }
-    if (selectedVariant && filter != VariantQueryFilter.ANY) {
+    if (selectedVariant && filter.requiresDeviceTypes()) {
       if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE
           && devices.size() < config.getDEVICE_NUMBER()) {
         devices = TreeDevices.ALL;
@@ -400,16 +406,5 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
       LOGGER.error(e.getMessage());
     }
     return tableDeviceMap;
-  }
-
-  private void checkQuerySchemaParams() throws WorkloadException {
-    if (!(config.getQUERY_DEVICE_NUM() > 0
-        && config.getQUERY_DEVICE_NUM() <= config.getDEVICE_NUMBER())) {
-      throw new WorkloadException("getQUERY_DEVICE_NUM() is not correct, please check.");
-    }
-    if (!(config.getQUERY_SENSOR_NUM() > 0
-        && config.getQUERY_SENSOR_NUM() <= config.getSENSOR_NUMBER())) {
-      throw new WorkloadException("QUERY_SENSOR_NUM is not correct, please check.");
-    }
   }
 }
