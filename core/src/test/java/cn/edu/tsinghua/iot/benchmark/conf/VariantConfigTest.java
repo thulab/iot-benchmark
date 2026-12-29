@@ -53,6 +53,89 @@ public class VariantConfigTest extends BenchmarkTestBase {
   }
 
   @Test
+  public void validateOnlyEnabledOperationsAndCombineNumericQuotas() {
+    Config config = config(SQLDialect.TREE);
+    config.setINSERT_DATATYPE_PROPORTION("0:0:0:0:0:0:0:0:0:0:0:1");
+    config.setVARIANT_DATATYPE_PROPORTION("0:1:0:0:0:0:9");
+    config.setQUERY_DEVICE_NUM(3);
+    config.setOPERATION_PROPORTION("0:0:0:1");
+    assertFalse(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setQUERY_DEVICE_NUM(2);
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+
+    // One INT32 and one DOUBLE device make one compatible numeric group.
+    config.setVARIANT_DATATYPE_PROPORTION("0:1:0:0:1:0:18");
+    config.setQUERY_AGGREGATE_FUN("avg");
+    config.setOPERATION_PROPORTION("0:0:0:0:1");
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setQUERY_DEVICE_NUM(3);
+    assertFalse(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setQUERY_AGGREGATE_FUN("min_value");
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setOPERATION_PROPORTION("0:0:0:0:1:0:1");
+    assertFalse(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setOPERATION_PROPORTION("0:1:1:0:1:0:0:1:1");
+    config.setQUERY_AGGREGATE_FUN("count");
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setOPERATION_PROPORTION("1");
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+  }
+
+  @Test
+  public void countActualOrdinaryColumnsAndUsePerTableRounding() {
+    Config config = config(SQLDialect.TABLE);
+    config.setIoTDB_TABLE_NUMBER(4);
+    config.setOPERATION_PROPORTION("0:0:0:0:0:0:0:0:0:0:1");
+    config.setVARIANT_DATATYPE_PROPORTION("0:3:0:0:0:0:7");
+    config.setQUERY_SENSOR_NUM(3);
+    // Two INT32 columns plus two VARIANT fields with two numeric devices per five-device table.
+    config.setQUERY_DEVICE_NUM(2);
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setQUERY_DEVICE_NUM(3);
+    assertFalse(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setQUERY_SENSOR_NUM(2);
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setQUERY_SENSOR_NUM(3);
+    config.setQUERY_AGGREGATE_FUN("max");
+    config.setOPERATION_PROPORTION("0:0:0:0:0:0:0:0:0:0:0:1");
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setQUERY_DEVICE_NUM(4);
+    assertFalse(ConfigDescriptor.checkWorkloadSizes(config));
+  }
+
+  @Test
+  public void hashAssignmentUsesActualTableSizesForWritesAndQueries() throws Exception {
+    Config config = config(SQLDialect.TABLE);
+    config.setIoTDB_TABLE_NUMBER(4);
+    config.setDATA_CLIENT_NUMBER(1);
+    config.setDEVICE_NUM_PER_WRITE(5);
+    config.setSG_STRATEGY("hash");
+    assertEquals(Map.of(0, 6, 1, 5, 2, 4, 3, 5), CommonAlgorithms.devicesPerTable(config));
+    assertFalse(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setSG_STRATEGY("mod");
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setSG_STRATEGY("div");
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+
+    config.setDEVICE_NUM_PER_WRITE(1);
+    config.setSG_STRATEGY("hash");
+    config.setOPERATION_PROPORTION("0:0:0:1");
+    config.setQUERY_SENSOR_NUM(3);
+    config.setVARIANT_DATATYPE_PROPORTION("0:45:0:0:0:0:55");
+    // Only the six-device table gets three numeric devices.
+    config.setQUERY_DEVICE_NUM(3);
+    assertTrue(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setQUERY_DEVICE_NUM(4);
+    assertFalse(ConfigDescriptor.checkWorkloadSizes(config));
+    config.setFIRST_DEVICE_INDEX(20);
+    Map<Integer, Integer> actual = new HashMap<>();
+    for (int id = 20; id < 40; id++) {
+      actual.merge(CommonAlgorithms.mappingId(id, 20, 4, "hash"), 1, Integer::sum);
+    }
+    assertEquals(actual, CommonAlgorithms.devicesPerTable(config));
+  }
+
+  @Test
   public void oldWeightsAndOrdinalsStillWork() {
     Config config = config(SQLDialect.TREE);
     config.setINSERT_DATATYPE_PROPORTION("0:1:0:0:0:0:0:0:0:0:1");

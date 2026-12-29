@@ -676,6 +676,22 @@ public class Config {
 
   /** Build the shared field definitions and device-specific VARIANT assignments. */
   public void initSensorCodes() {
+    int[] counts = sensorTypeCounts();
+    SENSORS = new ArrayList<>(SENSOR_NUMBER);
+    for (SensorType type : SensorType.values()) {
+      for (int i = 0; i < counts[type.ordinal()]; i++) {
+        SENSORS.add(new Sensor(SENSOR_NAME_PREFIX + SENSORS.size(), type));
+      }
+    }
+    if (counts[SensorType.VARIANT.ordinal()] > 0) {
+      variantColumns = VariantColumn.create(this, getVariantWeights());
+    } else {
+      variantColumns = Collections.emptyMap();
+    }
+  }
+
+  /** Use the same column boundaries for startup validation and schema generation. */
+  int[] sensorTypeCounts() {
     double[] weights =
         parseWeights("INSERT_DATATYPE_PROPORTION", INSERT_DATATYPE_PROPORTION, typeNumber);
     double total = 0;
@@ -684,19 +700,15 @@ public class Config {
     }
     int type = 0;
     double cumulative = weights[0];
-    SENSORS = new ArrayList<>(SENSOR_NUMBER);
+    int[] counts = new int[weights.length];
     for (int i = 0; i < SENSOR_NUMBER; i++) {
       double position = (i + 1.0) / SENSOR_NUMBER;
       while (type < weights.length - 1 && position > cumulative / total) {
         cumulative += weights[++type];
       }
-      SENSORS.add(new Sensor(SENSOR_NAME_PREFIX + i, SensorType.getType(type)));
+      counts[type]++;
     }
-    if (weights[SensorType.VARIANT.ordinal()] > 0) {
-      variantColumns = VariantColumn.create(this, getVariantWeights());
-    } else {
-      variantColumns = Collections.emptyMap();
-    }
+    return counts;
   }
 
   /** Missing trailing weights are zero, including the VARIANT slot in old configurations. */

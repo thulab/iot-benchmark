@@ -16,6 +16,7 @@ DNW=1时，搭配效果应与加入跨设备Batch之前完全一致，**此处�
   - 数据库版本：IoTDB-110及更新版本
   - 树模型的 `SESSION_BY_RECORDS` 和 IoTDB-200 的 `SESSION_BY_TABLET` 支持多设备写入。`SESSION_BY_RECORD` 要求 DNW=1。
   - IoTDB-200 的 `SESSION_BY_TABLET` 在树模型下为每台设备构造一个 Tablet，DNW>1 时调用 `insertTablets` 或 `insertAlignedTablets`。表模型下同一张表的多台设备共用一个 Tablet。
+- 表模型要求每张表的实际设备数都能被 DNW 整除。`SG_STRATEGY=hash` 可能导致各表大小不同，启动时会按实际分配校验。
 - 与BATCH_SIZE_PER_WRITE：BATCH_SIZE_PER_WRITE含义为单次向单个设备写入的行数，单次写入的总行数为DNW×BATCH_SIZE_PER_WRITE
 - 与IS_CLIENT_BIND：支持true与false
 - 与IS_SENSOR_TS_ALIGNMENT：暂不支持此配置项为false
@@ -45,4 +46,8 @@ VARIANT_DATATYPE_PROPORTION=0:7:0:0:2:0:1:0:0:0:0
 
 只有选中的 VARIANT 列涉及类型限制时，生成器才检查各设备的真实类型。普通读取、COUNT 和最新点查询可混用不同类型。值过滤、SUM、AVG 要求该列在所选设备上均为数值类型。MIN/MAX 要求每列有可比较的公共类型，四种数值类型可混用，其他类型必须相同且受相应模型支持。带值过滤的聚合还要满足数值过滤要求。
 
-遇到不兼容的列时，生成器优先为原设备换列。列数仍不足时，表模型在同一张表内重新选择设备，树模型可跨设备组重选。无法满足查询要求时会报告选列失败。生成的 SQL 不会额外添加 CAST。启用固定查询且存在 VARIANT 列时，值过滤查询与不带值过滤的聚合查询分别缓存选列结果。
+普通 DATE 和 TIMESTAMP 列可用于值过滤。SUM、AVG 等数值聚合无论是否带值过滤，都只选择 INT32、INT64、FLOAT 或 DOUBLE。
+
+启动时会检查 `OPERATION_PROPORTION` 中启用的查询。如果普通列数量不足，且没有一张表的 VARIANT 列能提供足够的兼容设备，启动将失败。树模型按全部设备检查。此检查无法保证多列有足够的共同设备。
+
+遇到不兼容的列时，生成器优先为原设备换列。列数仍不足时，表模型在同一张表内重新选择设备，树模型可跨设备组重选。每次重选最多查找 5,000 万次设备类型。达到上限仍未匹配时会报告 `Cannot select`，可以调小 `QUERY_DEVICE_NUM` 或 `QUERY_SENSOR_NUM`。生成的 SQL 不会额外添加 CAST。固定查询按选列规则分别缓存结果。

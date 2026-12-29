@@ -29,6 +29,7 @@ import cn.edu.tsinghua.iot.benchmark.exception.WorkloadException;
 import cn.edu.tsinghua.iot.benchmark.schema.MetaUtil;
 import cn.edu.tsinghua.iot.benchmark.schema.schemaImpl.DeviceSchema;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBSwitch;
+import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBType;
 import cn.edu.tsinghua.iot.benchmark.utils.TimeUtils;
 import cn.edu.tsinghua.iot.benchmark.workload.query.impl.AggRangeQuery;
 import cn.edu.tsinghua.iot.benchmark.workload.query.impl.AggRangeValueQuery;
@@ -57,6 +58,7 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
   private enum Selection {
     ALL,
     VALUE,
+    NUMERIC_VALUE,
     AGGREGATE;
 
     private volatile List<DeviceSchema> cached;
@@ -104,14 +106,26 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
         typeAllow ? Selection.ALL : Selection.AGGREGATE, config.isENABLE_FIXED_QUERY());
   }
 
+  private Selection valueAggregateSelection() {
+    return aggregateFilter(Operation.AGG_VALUE_QUERY) == VariantQueryFilter.NUMERIC
+        ? Selection.NUMERIC_VALUE
+        : Selection.VALUE;
+  }
+
+  private VariantQueryFilter aggregateFilter(Operation operation) {
+    return config.getDbConfig().getDB_SWITCH().getType() == DBType.IoTDB
+        ? VariantQueryFilter.forOperation(operation, config.getQUERY_AGGREGATE_FUN())
+        : VariantQueryFilter.VALUE;
+  }
+
   private List<DeviceSchema> getQueryDeviceSchema(Selection selection, boolean fixedSql)
       throws WorkloadException {
     if (!fixedSql) {
       return getQueryDeviceSchemaList(selection);
     }
-    // Preserve the shared filtered query and the original random sequence for ordinary workloads.
+    // Fixed numeric aggregates must never reuse a value-range query containing DATE or TIMESTAMP.
     if (selection == Selection.AGGREGATE && !config.hasVariant()) {
-      selection = Selection.VALUE;
+      selection = valueAggregateSelection();
     }
     if (selection.cached == null) {
       synchronized (selection) {
@@ -193,14 +207,16 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
 
   @Override
   public AggValueQuery getAggValueQuery() throws WorkloadException {
-    List<DeviceSchema> queryDevices = getQueryDeviceSchema(false, config.isENABLE_FIXED_QUERY());
+    List<DeviceSchema> queryDevices =
+        getQueryDeviceSchema(valueAggregateSelection(), config.isENABLE_FIXED_QUERY());
     return new AggValueQuery(
         queryDevices, config.getQUERY_AGGREGATE_FUN(), config.getQUERY_LOWER_VALUE());
   }
 
   @Override
   public AggRangeValueQuery getAggRangeValueQuery() throws WorkloadException {
-    List<DeviceSchema> queryDevices = getQueryDeviceSchema(false, config.isENABLE_FIXED_QUERY());
+    List<DeviceSchema> queryDevices =
+        getQueryDeviceSchema(valueAggregateSelection(), config.isENABLE_FIXED_QUERY());
     long startTimestamp = getQueryStartTimestamp(Operation.AGG_RANGE_VALUE_QUERY);
     long endTimestamp = startTimestamp + config.getQUERY_INTERVAL();
     return new AggRangeValueQuery(
@@ -285,7 +301,13 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
   private List<DeviceSchema> getQueryDeviceSchemaList(Selection selection)
       throws WorkloadException {
     checkQuerySchemaParams();
-    boolean typeAllow = selection == Selection.ALL;
+    VariantQueryFilter filter =
+        switch (selection) {
+          case ALL -> VariantQueryFilter.ANY;
+          case VALUE -> VariantQueryFilter.VALUE;
+          case NUMERIC_VALUE -> VariantQueryFilter.NUMERIC;
+          case AGGREGATE -> aggregateFilter(Operation.AGG_RANGE_QUERY);
+        };
     boolean selectedVariant = false;
     List<Sensor> projection = null;
     List<DeviceSchema> queryDevices = new ArrayList<>();
@@ -325,18 +347,17 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
           continue;
         }
         Sensor sensor = sensors.get(sensorId);
-        if (!typeAllow) {
+        if (selection != Selection.ALL) {
           SensorType sensorType = sensor.getSensorType();
-          if (excludedFromFilteredQuery(sensorType)) {
+          if (sensorType == SensorType.VARIANT) {
+            // SELECT uses the first device's fields. Tree predicates also reference later devices.
+            if (queryDevices.isEmpty()
+                || (selection != Selection.AGGREGATE
+                    && config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE)) {
+              selectedVariant = true;
+            }
+          } else if (!filter.allowsOrdinary(sensorType)) {
             continue;
-          }
-          // The SELECT list comes from the first device. Tree value filters also reference
-          // the sensors sampled for each subsequent device.
-          if (sensorType == SensorType.VARIANT
-              && (queryDevices.isEmpty()
-                  || (selection == Selection.VALUE
-                      && config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE))) {
-            selectedVariant = true;
           }
         }
         querySensors.add(sensor);
@@ -356,11 +377,7 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
       throw new WorkloadException(
           "There is no suitable sensor for query, please check INSERT_DATATYPE_PROPORTION");
     }
-    if (selectedVariant) {
-      VariantQueryFilter filter =
-          selection == Selection.VALUE
-              ? VariantQueryFilter.NUMERIC
-              : VariantQueryFilter.forAggregate(config.getQUERY_AGGREGATE_FUN());
+    if (selectedVariant && filter != VariantQueryFilter.ANY) {
       if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TREE
           && devices.size() < config.getDEVICE_NUMBER()) {
         devices = TreeDevices.ALL;
@@ -368,13 +385,6 @@ public class GenerateQueryWorkLoad extends QueryWorkLoad {
       filter.select(config, queryDevices, projection, sensors, devices, querySensorRandom);
     }
     return queryDevices;
-  }
-
-  static boolean excludedFromFilteredQuery(SensorType type) {
-    return type == SensorType.BOOLEAN
-        || type == SensorType.TEXT
-        || type == SensorType.STRING
-        || type == SensorType.BLOB;
   }
 
   private static Map<Integer, List<Integer>> initTableDeviceMap() {

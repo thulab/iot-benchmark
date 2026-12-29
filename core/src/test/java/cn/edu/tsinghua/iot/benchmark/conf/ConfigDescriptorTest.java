@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iot.benchmark.conf;
 
 import cn.edu.tsinghua.iot.benchmark.BenchmarkTestBase;
+import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
 import cn.edu.tsinghua.iot.benchmark.mode.enums.BenchmarkMode;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBSwitch;
 import org.junit.After;
@@ -282,6 +283,31 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
   }
 
   @Test
+  public void rejectUnsupportedFunctionsRegardlessOfCase() {
+    SQLDialect dialect = config.getIoTDB_DIALECT_MODE();
+    String function = config.getQUERY_AGGREGATE_FUN();
+    int tables = config.getIoTDB_TABLE_NUMBER();
+    try {
+      config.setDB_SWITCH(DBSwitch.DB_IOT_200_SESSION_BY_TABLET);
+      for (SQLDialect model : new SQLDialect[] {SQLDialect.TREE, SQLDialect.TABLE}) {
+        config.setIoTDB_DIALECT_MODE(model);
+        config.setQUERY_AGGREGATE_FUN("count");
+        assertTrue(ConfigDescriptor.getInstance().checkConfig());
+        config.setQUERY_AGGREGATE_FUN("MAX_BY");
+        assertFalse(ConfigDescriptor.getInstance().checkConfig());
+        config.setQUERY_AGGREGATE_FUN("Min_By");
+        assertFalse(ConfigDescriptor.getInstance().checkConfig());
+        config.setQUERY_AGGREGATE_FUN("TIME_DURATION");
+        assertEquals(model == SQLDialect.TREE, ConfigDescriptor.getInstance().checkConfig());
+      }
+    } finally {
+      config.setQUERY_AGGREGATE_FUN(function);
+      config.setIoTDB_DIALECT_MODE(dialect);
+      config.setIoTDB_TABLE_NUMBER(tables);
+    }
+  }
+
+  @Test
   public void tableAggregatesRetainNativeNamesAndTranslateTreeAliases() throws Exception {
     Path dir = Files.createTempDirectory("aggregate-conf");
     Path file = dir.resolve("config.properties");
@@ -295,6 +321,9 @@ public class ConfigDescriptorTest extends BenchmarkTestBase {
       for (String[] mapping :
           new String[][] {
             {"avg", "avg"},
+            {"AVG", "avg"},
+            {"LAST_BY", "last_by"},
+            {"First_By", "first_by"},
             {"sum", "sum"},
             {"max", "max"},
             {"min", "min"},

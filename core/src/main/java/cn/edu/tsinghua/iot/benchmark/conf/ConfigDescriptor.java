@@ -19,14 +19,18 @@
 
 package cn.edu.tsinghua.iot.benchmark.conf;
 
+import cn.edu.tsinghua.iot.benchmark.client.operation.Operation;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SQLDialect;
 import cn.edu.tsinghua.iot.benchmark.entity.enums.SensorType;
+import cn.edu.tsinghua.iot.benchmark.exception.WorkloadException;
 import cn.edu.tsinghua.iot.benchmark.mode.enums.BenchmarkMode;
+import cn.edu.tsinghua.iot.benchmark.schema.VariantColumn;
 import cn.edu.tsinghua.iot.benchmark.tsdb.DBConfig;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBSwitch;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBType;
 import cn.edu.tsinghua.iot.benchmark.tsdb.enums.DBVersion;
 import cn.edu.tsinghua.iot.benchmark.utils.CommonAlgorithms;
+import cn.edu.tsinghua.iot.benchmark.workload.VariantQueryFilter;
 import cn.edu.tsinghua.iot.benchmark.workload.enums.OutOfOrderMode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,7 +41,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.stream.Collectors;
@@ -645,15 +652,15 @@ public class ConfigDescriptor {
     String aggFun =
         properties.getProperty("QUERY_AGGREGATE_FUN", config.getQUERY_AGGREGATE_FUN()).trim();
     if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE) {
+      aggFun = aggFun.toLowerCase(Locale.ROOT);
       aggFun =
-          switch (aggFun.toLowerCase(Locale.ROOT)) {
+          switch (aggFun) {
             case Constants.MAX_TIME -> Constants.LAST_BY;
             case Constants.MIN_TIME -> Constants.FIRST_BY;
             case Constants.MAX_VALUE -> Constants.MAX_AGG;
             case Constants.MIN_VALUE -> Constants.MIN_AGG;
             case Constants.FIRST_VALUE -> Constants.FIRST;
             case Constants.LAST_VALUE -> Constants.LAST;
-            case Constants.COUNT -> Constants.COUNT;
             default -> aggFun;
           };
     }
@@ -748,13 +755,13 @@ public class ConfigDescriptor {
     }
     // TODO Not supported TIME_DURATION、MAX_BY、MIN_BY. iotdb will report errors for these three
     // types of aggFun.
-    if (config.getQUERY_AGGREGATE_FUN().equals(Constants.MAX_BY)
-        || config.getQUERY_AGGREGATE_FUN().equals(Constants.MIN_BY)) {
+    if (Constants.MAX_BY.equalsIgnoreCase(config.getQUERY_AGGREGATE_FUN())
+        || Constants.MIN_BY.equalsIgnoreCase(config.getQUERY_AGGREGATE_FUN())) {
       LOGGER.error("MAX_BY or MIN_BY not yet supported !");
       result = false;
     }
     if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE
-        && config.getQUERY_AGGREGATE_FUN().equals(Constants.TIME_DURATION)) {
+        && Constants.TIME_DURATION.equalsIgnoreCase(config.getQUERY_AGGREGATE_FUN())) {
       LOGGER.error("TIME_DURATION not yet supported !");
       result = false;
     }
@@ -765,7 +772,9 @@ public class ConfigDescriptor {
       result = false;
     }
     result &= checkDatabaseTableDeviceRelationship();
-    result &= checkDeviceNumPerWrite();
+    if (result) {
+      result = checkWorkloadSizes(config);
+    }
     result &= checkTag();
     if (config.getIOTDB_THRIFT_MAX_FRAME_SIZE() <= 0) {
       LOGGER.error("IOTDB_THRIFT_MAX_FRAME_SIZE must be greater than 0");
@@ -934,7 +943,88 @@ public class ConfigDescriptor {
     return true;
   }
 
-  private boolean checkDeviceNumPerWrite() {
+  static boolean checkWorkloadSizes(Config config) {
+    boolean checkQueries =
+        config.getBENCHMARK_WORK_MODE() == BenchmarkMode.TEST_WITH_DEFAULT_PATH
+            && config.getDbConfig().getDB_SWITCH().getType() == DBType.IoTDB
+            && config.hasQuery();
+    Map<Integer, Integer> tableSizes = Map.of();
+    if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE
+        && (config.getDEVICE_NUM_PER_WRITE() > 1 || checkQueries)) {
+      try {
+        tableSizes = CommonAlgorithms.devicesPerTable(config);
+      } catch (WorkloadException e) {
+        LOGGER.error(e.getMessage());
+        return false;
+      }
+    }
+    return checkDeviceNumPerWrite(config, tableSizes)
+        && (!checkQueries || checkQueryFeasibility(config, tableSizes));
+  }
+
+  /** Necessary conditions only. No device/column combinations are searched at startup. */
+  private static boolean checkQueryFeasibility(Config config, Map<Integer, Integer> tableSizes) {
+    String[] weights = config.getOPERATION_PROPORTION().split(":");
+    List<Operation> operations = Operation.getNormalOperation();
+    EnumSet<VariantQueryFilter> checked = EnumSet.noneOf(VariantQueryFilter.class);
+    int[] columns = config.sensorTypeCounts();
+    int variants = columns[SensorType.VARIANT.ordinal()];
+    for (int index = 1; index < weights.length; index++) {
+      if (Double.parseDouble(weights[index]) <= 0) {
+        continue;
+      }
+      Operation op = operations.get(index);
+      VariantQueryFilter filter =
+          VariantQueryFilter.forOperation(op, config.getQUERY_AGGREGATE_FUN());
+      if (filter == VariantQueryFilter.ANY || !checked.add(filter)) {
+        continue;
+      }
+      int ordinary = 0;
+      for (SensorType type : SensorType.values()) {
+        if (filter.allowsOrdinary(type)) {
+          ordinary += columns[type.ordinal()];
+        }
+      }
+      int required = config.getQUERY_SENSOR_NUM();
+      if (ordinary >= required) {
+        continue;
+      }
+      if (ordinary + variants < required || !hasCompatibleDevices(config, tableSizes, filter)) {
+        LOGGER.error(
+            "{} cannot select QUERY_SENSOR_NUM={} columns for QUERY_DEVICE_NUM={} devices "
+                + "with QUERY_AGGREGATE_FUN={}. Only {} ordinary columns qualify. Check "
+                + "INSERT_DATATYPE_PROPORTION and VARIANT_DATATYPE_PROPORTION.",
+            op,
+            required,
+            config.getQUERY_DEVICE_NUM(),
+            config.getQUERY_AGGREGATE_FUN(),
+            ordinary);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean hasCompatibleDevices(
+      Config config, Map<Integer, Integer> tableSizes, VariantQueryFilter filter) {
+    double[] weights = config.getVariantWeights();
+    SQLDialect dialect = config.getIoTDB_DIALECT_MODE();
+    if (dialect == SQLDialect.TREE) {
+      return filter.largestGroup(
+              VariantColumn.deviceCounts(config.getDEVICE_NUMBER(), weights), dialect)
+          >= config.getQUERY_DEVICE_NUM();
+    }
+    // Hash assignment may produce different table sizes. A single viable table is sufficient.
+    return tableSizes.values().stream()
+        .distinct()
+        .anyMatch(
+            size ->
+                size > 0
+                    && filter.largestGroup(VariantColumn.deviceCounts(size, weights), dialect)
+                        >= Math.min(size, config.getQUERY_DEVICE_NUM()));
+  }
+
+  private static boolean checkDeviceNumPerWrite(Config config, Map<Integer, Integer> tableSizes) {
     final int dnw = config.getDEVICE_NUM_PER_WRITE();
     if (dnw <= 0) {
       LOGGER.error("DEVICE_NUM_PER_WRITE must be greater than 0");
@@ -977,18 +1067,15 @@ public class ConfigDescriptor {
         return false;
       }
     }
-    if (config.getIoTDB_DIALECT_MODE() == SQLDialect.TABLE) {
-      for (int deviceNumPerTable :
-          CommonAlgorithms.distributeDevicesToTable(
-                  config.getDEVICE_NUMBER(), config.getIoTDB_TABLE_NUMBER())
-              .values()) {
-        if (deviceNumPerTable % dnw != 0) {
-          LOGGER.error(
-              "Some tables will be allocated {} devices, which are not divisible by parameter DEVICE_NUM_PER_WRITE {}.\n"
-                  + "To solve this problem, please make DEVICE_NUMBER % IoTDB_TABLE_NUMBER == 0, and (DEVICE_NUMBER / IoTDB_TABLE_NUMBER) % DEVICE_NUM_PER_WRITE == 0.",
-              deviceNumPerTable, dnw);
-          return false;
-        }
+    for (Map.Entry<Integer, Integer> entry : tableSizes.entrySet()) {
+      if (entry.getValue() % dnw != 0) {
+        LOGGER.error(
+            "Table {} has {} devices with SG_STRATEGY={}. Each table's device count must be divisible by DEVICE_NUM_PER_WRITE={}.",
+            entry.getKey(),
+            entry.getValue(),
+            config.getSG_STRATEGY(),
+            dnw);
+        return false;
       }
     }
     if (!config.isIS_SENSOR_TS_ALIGNMENT()) {

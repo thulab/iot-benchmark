@@ -109,28 +109,51 @@ public final class VariantColumn {
     return groups;
   }
 
-  private void assign(List<Integer> devices, double[] weights, SplittableRandom random) {
-    // Largest remainders give each type either floor(quota) or ceil(quota) devices.
+  /** Enumerate whole quotas first, then the largest remainders, before the seeded shuffle. */
+  private static void allocate(int devices, double[] weights, Allocation allocation) {
     double total = Arrays.stream(weights).sum();
     double[] remainders = new double[weights.length];
     int assigned = 0;
     for (int slot = 0; slot < weights.length; slot++) {
-      double quota = weights[slot] / total * devices.size();
-      remainders[slot] = quota - (int) quota;
-      for (int i = 0; i < (int) quota; i++) {
-        slots[devices.get(assigned++)] = (byte) slot;
-      }
+      double quota = weights[slot] / total * devices;
+      int count = (int) quota;
+      remainders[slot] = quota - count;
+      allocation.accept(slot, assigned, count);
+      assigned += count;
     }
-    while (assigned < devices.size()) {
+    while (assigned < devices) {
       int largest = 0;
       for (int i = 1; i < remainders.length; i++) {
         if (remainders[i] > remainders[largest]) {
           largest = i;
         }
       }
-      slots[devices.get(assigned++)] = (byte) largest;
+      allocation.accept(largest, assigned++, 1);
       remainders[largest] = -1;
     }
+  }
+
+  @FunctionalInterface
+  private interface Allocation {
+    void accept(int slot, int start, int count);
+  }
+
+  /** Counts by concrete SensorType ordinal. No device assignments or sampling are needed. */
+  public static int[] deviceCounts(int devices, double[] weights) {
+    int[] counts = new int[weights.length];
+    allocate(devices, weights, (slot, start, count) -> counts[slot] += count);
+    return counts;
+  }
+
+  private void assign(List<Integer> devices, double[] weights, SplittableRandom random) {
+    allocate(
+        devices.size(),
+        weights,
+        (slot, start, count) -> {
+          for (int i = start; i < start + count; i++) {
+            slots[devices.get(i)] = (byte) slot;
+          }
+        });
     // Shuffle the assigned slots, leaving the shared device order unchanged for other columns.
     for (int i = devices.size() - 1; i > 0; i--) {
       int a = devices.get(i);

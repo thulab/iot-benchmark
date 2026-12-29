@@ -35,6 +35,7 @@ import org.junit.Test;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -81,6 +82,68 @@ public class VariantQueryTest {
     config.setQUERY_AGGREGATE_FUN(function);
     config.initSensorCodes();
     return new GenerateQueryWorkLoad(0);
+  }
+
+  @Test
+  public void numericAggregatesExcludeOrdinaryTemporalFieldsWithAndWithoutValueFilters()
+      throws Exception {
+    config.setSENSOR_NUMBER(6);
+    config.setINSERT_DATATYPE_PROPORTION("0:1:1:1:1:0:0:0:1:1");
+    config.setQUERY_DEVICE_NUM(2);
+    config.initSensorCodes();
+    for (SQLDialect dialect : List.of(SQLDialect.TREE, SQLDialect.TABLE)) {
+      config.setIoTDB_DIALECT_MODE(dialect);
+      GenerateQueryWorkLoad workload = new GenerateQueryWorkLoad(0);
+      for (String function : List.of("avg", "SUM")) {
+        config.setQUERY_AGGREGATE_FUN(function);
+        config.setQUERY_SENSOR_NUM(4);
+        for (List<DeviceSchema> devices :
+            List.of(
+                workload.getAggRangeQuery().getDeviceSchema(),
+                workload.getAggValueQuery().getDeviceSchema(),
+                workload.getAggRangeValueQuery().getDeviceSchema(),
+                workload.getGroupByQuery().getDeviceSchema())) {
+          for (DeviceSchema device : devices) {
+            assertEquals(
+                Set.of(SensorType.INT32, SensorType.INT64, SensorType.FLOAT, SensorType.DOUBLE),
+                device.getSensors().stream()
+                    .map(Sensor::getSensorType)
+                    .collect(Collectors.toSet()));
+          }
+        }
+        config.setQUERY_SENSOR_NUM(6);
+        assertEquals(6, workload.getValueRangeQuery().getDeviceSchema().get(0).getSensors().size());
+      }
+    }
+  }
+
+  @Test
+  public void valueFilterKeepsDateAndTimestampWhenResamplingVariantDevices() throws Exception {
+    config.setSENSOR_NUMBER(3);
+    config.setINSERT_DATATYPE_PROPORTION("0:0:0:0:0:0:0:0:1:1:0:1");
+    config.setVARIANT_DATATYPE_PROPORTION("1:1");
+    config.setQUERY_SENSOR_NUM(3);
+    config.setQUERY_DEVICE_NUM(4);
+    config.setQUERY_AGGREGATE_FUN("count");
+    for (SQLDialect dialect : List.of(SQLDialect.TREE, SQLDialect.TABLE)) {
+      config.setIoTDB_DIALECT_MODE(dialect);
+      config.initSensorCodes();
+      GenerateQueryWorkLoad workload = new GenerateQueryWorkLoad(0);
+      for (List<DeviceSchema> devices :
+          List.of(
+              workload.getValueRangeQuery().getDeviceSchema(),
+              workload.getAggValueQuery().getDeviceSchema(),
+              workload.getAggRangeValueQuery().getDeviceSchema())) {
+        assertEquals(4, devices.size());
+        for (DeviceSchema device : devices) {
+          assertEquals(
+              Set.of(SensorType.TIMESTAMP, SensorType.DATE, SensorType.INT32),
+              device.getValueSensors().stream()
+                  .map(Sensor::getSensorType)
+                  .collect(Collectors.toSet()));
+        }
+      }
+    }
   }
 
   @Test

@@ -19,6 +19,7 @@
 
 package cn.edu.tsinghua.iot.benchmark.utils;
 
+import cn.edu.tsinghua.iot.benchmark.conf.Config;
 import cn.edu.tsinghua.iot.benchmark.conf.Constants;
 import cn.edu.tsinghua.iot.benchmark.exception.WorkloadException;
 
@@ -54,6 +55,24 @@ public class CommonAlgorithms {
   public static Map<Integer, Integer> distributeDevicesToClients(
       final int deviceNumber, final int clientNumber) {
     return distributeDevicesStrategy(deviceNumber, clientNumber);
+  }
+
+  /** Table sizes for the actual device ID range, including the benchmark cluster offset. */
+  public static Map<Integer, Integer> devicesPerTable(Config config) throws WorkloadException {
+    int devices = config.getDEVICE_NUMBER();
+    int tables = config.getIoTDB_TABLE_NUMBER();
+    String strategy = config.getSG_STRATEGY();
+    // Table mode requires DEVICE_NUMBER to be divisible by the number of tables.
+    if (Constants.MOD_SG_ASSIGN_MODE.equals(strategy)
+        || Constants.DIV_SG_ASSIGN_MODE.equals(strategy)) {
+      return distributeDevicesToTable(devices, tables);
+    }
+    Map<Integer, Integer> counts = new HashMap<>();
+    for (int i = 0; i < devices; i++) {
+      int table = mappingId(config.getFIRST_DEVICE_INDEX() + i, devices, tables, strategy);
+      counts.merge(table, 1, Integer::sum);
+    }
+    return counts;
   }
 
   public static Map<Integer, Integer> distributeDevicesToTable(

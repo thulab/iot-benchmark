@@ -37,8 +37,37 @@ import java.util.stream.IntStream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 public class VariantQueryFilterTest extends BenchmarkTestBase {
+  @Test(timeout = 30000)
+  public void wideSearchStopsAtDeterministicLookupLimit() {
+    Config config = new Config();
+    config.setDEVICE_NUMBER(100);
+    config.setSENSOR_NUMBER(100);
+    config.setINSERT_DATATYPE_PROPORTION("0:0:0:0:0:0:0:0:0:0:0:1");
+    config.setVARIANT_DATATYPE_PROPORTION("1:1:1:1:1:1");
+    config.initSensorCodes();
+    List<Sensor> fields = config.getSENSORS();
+    List<Sensor> projection = fields.subList(0, 20);
+    List<DeviceSchema> devices = new ArrayList<>();
+    for (int id = 0; id < 10; id++) {
+      devices.add(new DeviceSchema(id, projection, Map.of()));
+    }
+    WorkloadException failure =
+        assertThrows(
+            WorkloadException.class,
+            () ->
+                VariantQueryFilter.VALUE.select(
+                    config,
+                    devices,
+                    projection,
+                    fields,
+                    IntStream.range(0, 100).boxed().toList(),
+                    new Random(1)));
+    assertTrue(failure.getMessage(), failure.getMessage().contains("within 50000000 type lookups"));
+  }
+
   @Test
   public void insufficientNumericFieldsFailBeforeEnumeratingCombinations() {
     Config config = new Config();
