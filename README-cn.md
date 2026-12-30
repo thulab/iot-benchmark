@@ -241,7 +241,7 @@ SET_OP_QUERY             0.00        0.00        0.00        0.00        0.00   
 |       DolphinDB      |   3.x    |    dolphindb-3.0    |                                                   DolphinDB-3-MTW / DolphinDB-3-PTA                                            |
 |       DolphinDB      |   2.x    |    dolphindb-2.0    |                                                   DolphinDB-2-MTW / DolphinDB-2-PTA                                            |
 
-* 不同数据库使用说明详见 [被测数据库示例说明](./docs/DifferentTestDatabase.md)
+* 不同数据库使用说明详见 [被测数据库示例说明](./docs/DifferentTestDatabase-cn.md)
 
 同时，您还可以更改 BENCHMARK_WORK_MODE 参数调整 IoT Benchmark 的运行模式，目前已经支持：
 
@@ -252,7 +252,7 @@ SET_OP_QUERY             0.00        0.00        0.00        0.00        0.00   
 | 正确性写入模式 | verificationWriteMode | 从 FILE_PATH 路径中加载数据集进行写入，目前支持 IoTDB v1.0 及更新的版本           |
 | 正确性查询模式 | verificationQueryMode | 从 FILE_PATH 路径中加载数据集和数据库中进行比对，目前支持 IoTDB v1.0 及更新的版本 |
 
-* 更多模式细节参考 [不同测试模式概述](./docs/DifferentTestMode.md)、[不同测试模式示例配置](./docs//DifferentTestModeConfig.md)
+* 更多模式细节参考 [不同测试模式概述](./docs/DifferentTestMode-cn.md)、[不同测试模式示例配置](./docs/DifferentTestModeConfig-cn.md)
 * 其他可变参数配置以及注解请见 [config.properties](configuration/conf/config.properties)，此处不做过多展开。
 
 # 4. 相关文章
